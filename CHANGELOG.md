@@ -1,3 +1,7 @@
+### 1.8.2: 2026-11-30
+
+* Fix keharis kicked as a slur
+
 ### 1.8.1: 2026-11-26
 
 * Fix notes reading past cases as new
