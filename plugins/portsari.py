@@ -123,7 +123,7 @@ SLUR_KICK_PATTERNS = [
     r'(?:mamu|matu)(?:t|n|a|ja|jen|ille|ista|ilta|lle|lla)?', r'mamujun\w*', r'mamupat\w*', r'matupat\w*', r'mamero\w*',
     r'rotupettur\w*',
     # Finnish: sexuality, gender, disability
-    r'\w*hintt\w*', r'homppel\w*', r'transu\w*', r'kehari\w*', r'umpihomo\w*', r'viherhomo\w*', r'sivarihomo\w*',
+    r'\w*hintt\w*', r'homppel\w*', r'transu\w*', r'kehari(?!s\b|ss[aä]\b)\w*', r'umpihomo\w*', r'viherhomo\w*', r'sivarihomo\w*',
     r'kanahomo\w*', r'suvakkihuor\w*', r'mongoloid\w*', r'spastikk\w*', r'retardi\w*',
     # English
     r'(?:sand ?)?n+[i1]+gg(?:a|ah|as|az|er|ers|ur|uh)', r'n[i1]gg[e3]r\w*', r'darkies', r'darkie', r'jigaboos?',
@@ -1022,7 +1022,7 @@ if __name__ == '__main__':
                 'matujen', 'rättipää', 'ryssä on arvaamaton', 'ryssät', 'spastikko', 'nigga', 'niggers',
                 'sandnigger', 'faggot', 'sieg heil', 'Heil Hitler', 'retarded', 'camel jockey', 'hiekkaneekeri',
                 'tunturineekerit', 'viherhintti', 'ryssänhuora', 'ähläminä', 'mokkamunat', 'retardi', 'jutsku',
-                'mamupatja', 'kafferit', 'suvakkihuora', 'toppahuuli', 'mutakeppi'):
+                'mamupatja', 'kafferit', 'suvakkihuora', 'toppahuuli', 'mutakeppi', 'keharit', 'keharista'):
         assert SLUR_KICK_RE.search(hit), hit
     for check in ('kalansilmäkamera', 'oot vammane', 'vajakit', 'sekasikiöksi', 'lakupekka logolla oleva pipo', 'manne', 'hurrit', 'homo', 'autisti', 'inkkari', 'Vanja', 'suvakki', 'tattari', 'Iivana tuli', 'voi huora', 'a chink in the armour', 'fags', '14/88'):
         assert SLUR_RE.search(check) and not SLUR_KICK_RE.search(check), check
@@ -1032,7 +1032,7 @@ if __name__ == '__main__':
                  'rysty', 'spastinen', 'mannerheim', 'Mannisen', 'laku',
                  'vajaa', 'homeopatia', 'homogeeninen', 'japani', 'inventaario', 'Manner-Suomi',
                  'mustikkasoppa', 'kenkkuilu', 'Nekrasov', 'transport', 'kehä', 'pajatso', 'höyryssä',
-                 'kärryssä', 'kanacurryssa', 'kylkimyyryssä', 'nextstoryssa'):
+                 'kärryssä', 'kanacurryssa', 'nightlyt keharis', 'keharissa', 'kylkimyyryssä', 'nextstoryssa'):
         assert not SLUR_RE.search(miss), miss
     assert clean('mail x@y.fi\nnow') == 'mail [poistettu] now'
     assert len(clean('a' * 300)) == REASON_MAX
