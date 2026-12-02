@@ -1,3 +1,7 @@
+### 1.8.3: 2026-12-02
+
+* Name the cited rules and link the rules page
+
 ### 1.8.2: 2026-11-30
 
 * Fix keharis kicked as a slur
