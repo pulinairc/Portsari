@@ -167,6 +167,10 @@ SPAM_LINE_RE = re.compile(r"leave my number here", re.IGNORECASE)
 # was one of them posting a photo link. Nick and ident change, the range does not. No identd and a nick that has
 # never spoken keep out any real person from the range.
 SPAM_NETS = (ipaddress.ip_network('95.70.0.0/16'),)
+# Nicks starting with these (lamaldoror_, lamaldoror2) are kicked on join or on taking the nick, before they say a
+# word. By nick only, so a new address every time changes nothing. Lowercase.
+AUTOKICK_NICKS = ('lamaldoror',)
+AUTOKICK_REASON = 'No spamming allowed'
 
 SCHEMA = {
     'type': 'object',
@@ -330,6 +334,7 @@ speakers_lock = threading.Lock()
 finns = {'nicks': None, 'hosts': set(), 'dirty': False}  # Lowercase; None until loaded, so nobody is kicked on a guess
 finns_lock = threading.Lock()
 spam_kicked = set()  # Hosts kicked as spam bots: a second join from the same host is let in, so a mistake mends itself
+autokick_told = set()  # Autokicked nicks already reported, so a rejoin loop does not flood the ops
 progress_lock = threading.Lock()
 calmed = {}  # Nicks calmed down -> when
 watching = {'nicks': []}  # Who the last full check flagged as heating up
@@ -864,12 +869,36 @@ def calm_down(bot, nicks, message):
     return True
 
 
+def autokick(bot, nick):
+    """Kicks a nick on the autokick list. True when it did."""
+    if not nick.lower().startswith(AUTOKICK_NICKS):
+        return False
+    bot.kick(nick, CHANNEL, AUTOKICK_REASON)
+    if nick.lower() not in autokick_told:
+        autokick_told.add(nick.lower())
+        tell_ops(bot, format_report(time.strftime('%H:%M'), KICK, [nick], [], 'automaattipotkulistalla'))
+    return True
+
+
+@sopel.plugin.event('NICK')
+def renamed(bot, trigger):
+    chan = bot.channels.get(CHANNEL)
+    nick = str(trigger)
+    # Either nick: the channel's user list may not have the new one yet
+    here = chan and (chan.users.get(trigger.nick) or chan.users.get(bot.make_identifier(nick)))
+    if here and chan.is_op(bot.nick):
+        autokick(bot, nick)
+
+
 @sopel.plugin.event('JOIN')
 def doorway(bot, trigger):
     """Kicks a spam bot the moment it joins and gives everyone else a voice."""
     nick, host = str(trigger.nick), trigger.host or ''
     chan = bot.channels.get(CHANNEL)
     if trigger.sender.lower() != CHANNEL or nick == bot.nick or not chan or not chan.is_op(bot.nick) or is_bot(bot, nick):
+        return
+
+    if autokick(bot, nick):
         return
 
     reason = spam_bot(nick, trigger.user, host, has_spoken(nick))

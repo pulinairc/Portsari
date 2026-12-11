@@ -1,3 +1,7 @@
+### 1.9.0: 2026-12-11
+
+* Add autokick list for nicks
+
 ### 1.8.3: 2026-12-02
 
 * Name the cited rules and link the rules page

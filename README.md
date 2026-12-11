@@ -4,6 +4,7 @@ The doorman of #pulina. It judges the channel against [the rules](https://www.pu
 
 ```
 #pulina ──> Portsari (Sopel, botit.pulina.fi)
+             ├─ JOIN or nick change: nick on the autokick list (AUTOKICK_NICKS, by nick only) ──> kick, every time
              ├─ JOIN: Madeleine spam bot (nick, ident and address pattern, never spoken since 2008) ──> kick
              ├─ JOIN: girl photo spam bot (95.70.0.0/16, no identd, never spoken) ──> kick
              │        anyone else, no strike, channel not +m ──> voice
