@@ -7,6 +7,7 @@ It can read those log folders and nothing else, runs in an empty home, and its w
 only as a short, cleaned warning or kick reason.
 """
 
+import fnmatch
 import html
 import ipaddress
 import json
@@ -167,9 +168,10 @@ SPAM_LINE_RE = re.compile(r"leave my number here", re.IGNORECASE)
 # was one of them posting a photo link. Nick and ident change, the range does not. No identd and a nick that has
 # never spoken keep out any real person from the range.
 SPAM_NETS = (ipaddress.ip_network('95.70.0.0/16'),)
-# Nicks starting with these (lamaldoror_, lamaldoror2) are kicked on join or on taking the nick, before they say a
-# word. By nick only, so a new address every time changes nothing. Lowercase.
-AUTOKICK_NICKS = ('lamaldoror',)
+# nick!user@host masks kicked and banned on join or on taking a nick, before they say a word. Lowercase.
+# The log flooder (lamaldoror, autre-amon, taisidoreducass) changes nick and Swisscom address, but every join from
+# 213.55.* without identd since 2008, under 15 nicks, was him.
+AUTOKICK_MASKS = ('lamaldoror*!*@*', '*!~moon@*', '*!~*@213.55.*')
 AUTOKICK_REASON = 'No spamming allowed'
 
 SCHEMA = {
@@ -869,14 +871,19 @@ def calm_down(bot, nicks, message):
     return True
 
 
-def autokick(bot, nick):
-    """Kicks a nick on the autokick list. True when it did."""
-    if not nick.lower().startswith(AUTOKICK_NICKS):
+def autokick(bot, nick, user, host):
+    """Bans and kicks a joiner matching an autokick mask. True when it did."""
+    who = ('%s!%s@%s' % (nick, user or '', host or '')).lower()
+    mask = next((m for m in AUTOKICK_MASKS if fnmatch.fnmatchcase(who, m)), None)
+    if not mask:
         return False
+
+    # The ban stops the rejoin loop; a new nick on the same address still hits the kick
+    bot.write(('MODE', CHANNEL, '+b', mask))
     bot.kick(nick, CHANNEL, AUTOKICK_REASON)
     if nick.lower() not in autokick_told:
         autokick_told.add(nick.lower())
-        tell_ops(bot, format_report(time.strftime('%H:%M'), KICK, [nick], [], 'automaattipotkulistalla'))
+        tell_ops(bot, format_report(time.strftime('%H:%M'), KICK, [nick], [], 'automaattipotkulistalla (%s)' % mask))
     return True
 
 
@@ -887,7 +894,7 @@ def renamed(bot, trigger):
     # Either nick: the channel's user list may not have the new one yet
     here = chan and (chan.users.get(trigger.nick) or chan.users.get(bot.make_identifier(nick)))
     if here and chan.is_op(bot.nick):
-        autokick(bot, nick)
+        autokick(bot, nick, trigger.user, trigger.host)
 
 
 @sopel.plugin.event('JOIN')
@@ -898,7 +905,7 @@ def doorway(bot, trigger):
     if trigger.sender.lower() != CHANNEL or nick == bot.nick or not chan or not chan.is_op(bot.nick) or is_bot(bot, nick):
         return
 
-    if autokick(bot, nick):
+    if autokick(bot, nick, trigger.user, host):
         return
 
     reason = spam_bot(nick, trigger.user, host, has_spoken(nick))
@@ -1274,6 +1281,16 @@ if __name__ == '__main__':
     FakeChan.modes = {'m': True}
     join('uusi', '~uusi', 'jossain.example')
     assert fake.done == [('MODE', CHANNEL, '+v', 'Millatestaa')], fake.done  # under +m the ops decide
+    FakeChan.modes = {}
+    fake.done.clear()
+    join('autre-amon', '~moon', '213.55.0.10')                              # the log flooder
+    join('Uusinimi', '~moon', '198.51.100.7')                                # his ident from another network
+    join('taisidoreducass', '~kuu', '213.55.0.20')                          # his range with a new ident
+    join('lamaldoror_', 'x', 'y.example')
+    join('sveitsi', 'moon', '213.55.1.1')                                   # identd on: let in
+    assert [d for d in fake.done if d[0] == 'kick'] == \
+        [('kick', n, AUTOKICK_REASON) for n in ('autre-amon', 'Uusinimi', 'taisidoreducass', 'lamaldoror_')], fake.done
+    assert ('MODE', CHANNEL, '+b', '*!~*@213.55.*') in fake.done and ('MODE', CHANNEL, '+v', 'sveitsi') in fake.done
 
     # A slur starts at the kick, and the warning waits for the rejoin
     assert slurred_in(['22:00 < rasisti> olet neekeri', '22:00 < neekeri69> moi', '22:01 -!- x has joined']) == {'rasisti'}

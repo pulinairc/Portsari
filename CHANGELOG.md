@@ -1,3 +1,7 @@
+### 1.10.0: 2026-12-14
+
+* Change autokick to match addresses and ban
+
 ### 1.9.0: 2026-12-11
 
 * Add autokick list for nicks
