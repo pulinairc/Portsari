@@ -41,8 +41,16 @@ Based on [Sopel IRC Bot](https://github.com/sopel-irc/) and Claude Code.
 
 ## Install
 
-1. Install Claude Code and put a `CLAUDE_CODE_OAUTH_TOKEN` in `~/portsari/.env`.
-2. Clone this repo to `~/portsari/` and make the channel logs readable at `~/pulina.fi`.
-3. `sudo cp portsari.service /etc/systemd/system/ && sudo systemctl enable --now portsari`
+Install Claude Code, put a `CLAUDE_CODE_OAUTH_TOKEN` in `~/portsari/.env` and make the channel logs readable at `~/pulina.fi`. Then:
 
-Self-check: `python3 plugins/portsari.py`
+```bash
+git clone https://github.com/pulinairc/Portsari.git ~/portsari
+sudo cp ~/portsari/portsari.service /etc/systemd/system/
+sudo systemctl enable --now portsari
+```
+
+Self-check:
+
+```bash
+python3 plugins/portsari.py
+```
