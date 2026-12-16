@@ -1,3 +1,9 @@
+### 1.11.0: 2026-12-16
+
+* Fix strikes and bans hitting all pulina.fi users
+* Add raid mode that sets +m after newcomer kicks
+* Add offensive nick check for newcomers
+
 ### 1.10.0: 2026-12-14
 
 * Change autokick to match addresses and ban
