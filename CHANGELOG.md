@@ -1,3 +1,7 @@
+### 1.11.1: 2026-12-16
+
+* Change newcomer voice to wait for the nick check
+
 ### 1.11.0: 2026-12-16
 
 * Fix strikes and bans hitting all pulina.fi users

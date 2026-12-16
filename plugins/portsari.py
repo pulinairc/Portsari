@@ -958,15 +958,20 @@ def nick_offense(nick):
     return nick_verdicts[key]
 
 
-def check_nick(bot, nick):
-    """Kicks a newcomer with an offensive nick and bans the nick, not the person, for NICK_BAN_SECONDS."""
+def check_nick(bot, nick, key=None):
+    """Kicks a newcomer with an offensive nick and bans the nick, not the person, for NICK_BAN_SECONDS.
+    With key, a joiner whose nick is fine gets the voice that waited for this check."""
     try:
         reason = nick_offense(nick)
     except Exception as e:
+        reason = ''  # Haiku down: the newcomer is let in as before the check existed
         LOGGER.error('[PORTSARI] Nick check failed: %s' % e)
-        return
     chan = bot.channels.get(CHANNEL)
-    if not reason or not chan or not chan.users.get(bot.make_identifier(nick)) or not chan.is_op(bot.nick):
+    if not chan or not chan.users.get(bot.make_identifier(nick)) or not chan.is_op(bot.nick):
+        return
+    if not reason:
+        if key is not None and may_voice(bot, nick, key):
+            bot.write(('MODE', CHANNEL, '+v', nick))
         return
 
     mask = '%s!*@*' % nick
@@ -1049,16 +1054,16 @@ def doorway(bot, trigger):
         tell_ops(bot, format_report(time.strftime('%H:%M'), KICK, [nick], [], reason))
         return
 
-    if spoken is False and not is_op(bot, nick):
-        threading.Thread(target=check_nick, args=(bot, nick), daemon=True).start()
-
     key = strike_key(nick, trigger.user, host)
     if strikes.get(key, {}).get('rejoin'):
         bot.say('%s: %s' % (nick, strikes[key]['rejoin']), CHANNEL)
         strikes[key]['rejoin'] = ''
         save_strikes()
 
-    if may_voice(bot, nick, key):
+    # A nick that has never spoken gets its voice only once the nick check has passed it
+    if spoken is False and not is_op(bot, nick):
+        threading.Thread(target=check_nick, args=(bot, nick, key), daemon=True).start()
+    elif may_voice(bot, nick, key):
         bot.write(('MODE', CHANNEL, '+v', nick))
 
 
@@ -1412,6 +1417,8 @@ if __name__ == '__main__':
 
     FakeChan.modes = {}
     FakeChan.users['gladlimpetAnall'] = SimpleNamespace(host='195.80.150.113')
+    for nick, host in (('Millatestaa', '89.190.24.118'), ('sveitsi', '213.55.1.1')):
+        FakeChan.users[nick] = SimpleNamespace(host=host)
     fake.done.clear()
     join = lambda nick, user, host: doorway(fake, SimpleNamespace(sender=CHANNEL, nick=nick, user=user, host=host))
     join('gladlimpetAnall', '~gladlimpe', '195.80.150.113')
@@ -1530,6 +1537,13 @@ if __name__ == '__main__':
     assert [d for d in fake.done if d[0] != 'MODE' or d[2] != '+v'] == \
         [('MODE', CHANNEL, '+b', 'KissanKeittaja!*@*'), ('kick', 'KissanKeittaja', NICK_KICK)], fake.done
     assert set(nick_verdicts) == {'kissankeittaja', 'pertti'} and unbans[-1][1] == 'KissanKeittaja!*@*'
+    assert ('MODE', CHANNEL, '+v', 'KissanKeittaja') not in fake.done  # the voice waits for the check
+    assert ('MODE', CHANNEL, '+v', 'Pertti') in fake.done and ('MODE', CHANNEL, '+v', 'vakkari') in fake.done
+    working_claude, ask_claude = ask_claude, lambda *a, **k: 1 / 0
+    FakeChan.users['Haikuton'] = SimpleNamespace(user='cc', host='pulina.fi')
+    join('Haikuton', 'cc', 'pulina.fi')                                     # Haiku down: let in as before
+    assert fake.done[-1] == ('MODE', CHANNEL, '+v', 'Haikuton') and 'haikuton' not in nick_verdicts, fake.done
+    ask_claude = working_claude
 
     # Two newcomers kicked within RAID_WINDOW: +m, and known speakers still get a voice
     kick = lambda nick, reason: kicked(fake, SimpleNamespace(sender=CHANNEL, args=[CHANNEL, nick, reason]))

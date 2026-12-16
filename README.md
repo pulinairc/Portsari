@@ -8,7 +8,8 @@ The doorman of #pulina. It judges the channel against [the rules](https://www.pu
              ├─ JOIN: Madeleine spam bot (nick, ident and address pattern, never spoken since 2008) ──> kick
              ├─ JOIN: girl photo spam bot (95.70.0.0/16, no identd, never spoken) ──> kick
              ├─ JOIN or nick change of a nick that has never spoken: Haiku finds the nick offensive ──> kick, ban the nick for 1 h
-             │        anyone else, no strike, channel not +m ──> voice (under raid +m: only nicks that have spoken before)
+             │        anyone else, no strike, channel not +m ──> voice, a new nick only after the check passed it
+             │        (under raid +m: only nicks that have spoken before)
              ├─ 2 newcomers (joined in the last 30 min) kicked within 15 min, by anyone ──> +m, a line on the channel, ops told
              │        30 min without another newcomer kick ──> -m (never touches an op's own +m)
              ├─ the Madeleine bot's opening line from a nick that has never spoken ──> kick before the rest follows
