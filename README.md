@@ -1,12 +1,12 @@
-# Portsari (Finnish for "bouncer") - IRC bot for #pulina
+# Portsari IRC bot
 
 ![Python](https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54)
 ![Build](https://img.shields.io/github/actions/workflow/status/pulinairc/Portsari/deploy.yml?style=for-the-badge&logo=githubactions&logoColor=white)
 ![Version](https://img.shields.io/github/v/release/pulinairc/Portsari?style=for-the-badge&logo=github&logoColor=white)
 
-**The bouncer of the channel (not to be mistaken for an IRC bouncer, BNC).**
+**Portsari (Finnish for "bouncer") keeps #pulina in order. Not to be mistaken for an IRC bouncer (BNC).**
 
-Keeps #pulina to [its rules](https://www.pulina.fi/saannot), warns or kicks when needed and tells the ops what it did. Never answers anyone.
+Watches the channel against [its rules](https://www.pulina.fi/saannot), warns or kicks when needed and tells the ops what it did. Never answers anyone.
 
 Based on [Sopel IRC Bot](https://github.com/sopel-irc/) and Claude Code.
 
