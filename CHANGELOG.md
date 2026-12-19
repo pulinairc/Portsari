@@ -1,3 +1,7 @@
+### 1.11.2: 2026-12-19
+
+* Fix kick on the Witcher monster name Nekker
+
 ### 1.11.1: 2026-12-16
 
 * Change newcomer voice to wait for the nick check

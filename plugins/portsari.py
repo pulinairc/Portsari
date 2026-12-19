@@ -117,7 +117,7 @@ ACTION_NAMES = {NONE: 'huomio', CALM: 'rauhoittelu', WARN: 'varoitus', KICK: 'po
 # ADL's hate symbols database.
 SLUR_KICK_PATTERNS = [
     # Finnish: race and ethnicity
-    r'\w*n+[e3]{2,}k+[e3]+r\w*', r'n+[e3]+[kg]+[e3]+r\w*', r'negge\w*', r'\w*n[e3]kru\w*', r'\w*mutakuono\w*',
+    r'\w*n+[e3]{2,}k+[e3]+r\w*', r'n+[e3]+(?!kk[e3]r)[kg]+[e3]+r\w*', r'negge\w*', r'\w*n[e3]kru\w*', r'\w*mutakuono\w*',
     r'mutakep\w*', r'mutiai\w*', r'nokikep\w*', r'lakupell\w*', r'kumihuul\w*', r'rullahuul\w*', r'toppahuul\w*',
     r'mokkakikkel\w*', r'mokkakorv\w*', r'mokkamun\w*', r'paskanahk\w*', r'sompanssi\w*', r'smugu\w*', r'somppu\w*',
     r'värivammai\w*', r'värivialli\w*', r'kafferi\w*', r'kamelikusk\w*', r'taatelintallaaj\w*', r'\w*rättipä\w*',
@@ -138,6 +138,7 @@ SLUR_KICK_PATTERNS = [
     r'sieg ?heil', r'heil ?hitler', r'white ?power', r'rahowa', r'gas the jews',
 ]
 SLUR_CHECK_PATTERNS = [
+    r'nekker\w*',  # The Witcher's Nekker monster, so context decides
     r'kalansilm\w*', r'sekasikiö\w*', r'karvaran\w*', r'kikes?', r'vammane(?:n|t)?', r'vajak\w*',
     r'lakupek\w*', r'tattar\w*', r'iivana\w*', r'vanja\w*', r'slobo\w*', r'kanukk\w*', r'polakk\w*', r'tšuhna\w*',
     r'tshuhna\w*', r'inkkar\w*', r'japs\w*', r'mann(?:e|en|et|eja|ejen|eille)', r'hurri\w*', r'koukkunok\w*',
@@ -1257,6 +1258,8 @@ if __name__ == '__main__':
                  'mustikkasoppa', 'kenkkuilu', 'Nekrasov', 'transport', 'kehä', 'pajatso', 'höyryssä',
                  'kärryssä', 'kanacurryssa', 'nightlyt keharis', 'keharissa', 'kylkimyyryssä', 'nextstoryssa'):
         assert not SLUR_RE.search(miss), miss
+    for check in ('nekkerit hyökkäs', 'Nekker', 'nekkereitä'):
+        assert SLUR_RE.search(check) and not SLUR_KICK_RE.search(check), check
     assert clean('mail x@y.fi\nnow') == 'mail [poistettu] now'
     assert len(clean('a' * 300)) == REASON_MAX
     long_note = ' '.join(['harmittomia'] * 30)
