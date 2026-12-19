@@ -13,6 +13,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -809,10 +810,22 @@ def format_note(note):
     return 'Muistiinpano %s%s: %s' % (note['time'], nicks, clean(note['note'], TEXT_MAX))
 
 
+def host_ips(host):
+    try:
+        return socket.gethostbyname_ex(host)[2]
+    except OSError:
+        return []
+
+
 def verified_reader(bot, nick, mask):
-    """True only when the nick is on IRC right now with exactly the expected ident@host."""
+    """True only when the nick is on IRC right now with the expected ident, on the host or one of its addresses."""
     user = bot.users.get(bot.make_identifier(nick))
-    return bool(user and user.user and user.host) and f'{user.user}@{user.host}'.lower() == mask.lower()
+    if not (user and user.user and user.host):
+        return False
+    ident, host = mask.lower().split('@', 1)
+    if user.user.lower() != ident:
+        return False
+    return user.host.lower() == host or user.host in host_ips(host)
 
 
 def tell_owner(bot, note):
@@ -1343,6 +1356,13 @@ if __name__ == '__main__':
     fake.users['mustikkasoppa'] = SimpleNamespace(user='mustikkaso', host='PULINA.fi')
     del fake.users['rolle']
     tell_owner(fake, {'time': '02:40', 'nicks': ['kaveri'], 'note': 'uusi asia'})
+    # The server sometimes shows a shell user by IP: an address of the listed host still counts
+    real_ips, host_ips = host_ips, lambda host: ['192.0.2.7'] if host == 'pulina.fi' else []
+    fake.users['rolle'] = SimpleNamespace(user='rolle', host='192.0.2.7')
+    assert verified_reader(fake, 'rolle', 'rolle@pulina.fi')
+    fake.users['rolle'] = SimpleNamespace(user='rolle', host='192.0.2.8')
+    assert not verified_reader(fake, 'rolle', 'rolle@pulina.fi')
+    host_ips = real_ips
     assert fake.said[2:] == [('mustikkasoppa', 'Muistiinpano 02:40 (kaveri): uusi asia')], fake.said
     assert not verified_reader(fake, 'rolle', 'rolle@pulina.fi')
     fake.said = fake.said[:2]

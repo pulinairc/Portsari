@@ -1,3 +1,7 @@
+### 1.11.3: 2026-12-19
+
+* Fix private notes missing readers shown by IP
+
 ### 1.11.2: 2026-12-19
 
 * Fix kick on the Witcher monster name Nekker
