@@ -175,8 +175,8 @@ SPAM_NETS = (ipaddress.ip_network('95.70.0.0/16'),)
 # 213.55.* without identd since 2008, under 15 nicks, was him.
 AUTOKICK_MASKS = ('lamaldoror*!*@*', '*!~moon@*', '*!~*@213.55.*')
 AUTOKICK_REASON = 'No spamming allowed'
-# Shell servers many people share; the ident tells them apart (The Lounge's is the IP in hex)
-SHARED_HOSTS = ('pulina.fi', 'kapsi.fi')
+# Our own shell and The Lounge host; the ident tells them apart (The Lounge's is the IP in hex)
+SHARED_HOSTS = ('pulina.fi',)
 
 # Raid mode: newcomers kicked one after another set +m, so regulars keep talking and new nicks cannot
 RAID_KICKS = 2
@@ -453,18 +453,32 @@ def load_strikes():
 strikes = load_strikes()
 
 
-def strike_key(nick, user, host):
+def shared_host(user, host, crowded=False):
+    """A host many people use: our own, one whose server confirmed the ident (identd, no ~), or one another person
+    on the channel also comes from. There the ident is the person; elsewhere the host is."""
+    return (host or '').lower() in SHARED_HOSTS or bool(user and not user.startswith('~')) or crowded
+
+
+def crowded(bot, nick, host):
+    """True when someone else on the channel comes from this host."""
+    chan = bot.channels.get(CHANNEL)
+    me = bot.make_identifier(nick)
+    return bool(chan) and any(n != me and (u.host or '').lower() == (host or '').lower() for n, u in chan.users.items())
+
+
+def strike_key(nick, user, host, crowd=False):
     """Whom a strike belongs to: the host, or on a shared host the ident on it."""
+    shared = shared_host(user, host, crowd)
     host, ident = (host or '').lower(), (user or '').lstrip('~').lower()
-    if host in SHARED_HOSTS:
+    if shared:
         return '%s@%s' % (ident, host) if ident else nick.lower()
     return host or nick.lower()
 
 
-def ban_mask(nick, user, host):
+def ban_mask(nick, user, host, crowd=False):
     """Bans the host, or on a shared host only this ident on it, never everyone there."""
     ident = (user or '').lstrip('~')
-    if (host or '').lower() in SHARED_HOSTS:
+    if shared_host(user, host, crowd):
         return '*!*%s@%s' % (ident, host) if ident else '%s!*@*' % nick
     return '*!*@%s' % host
 
@@ -853,7 +867,8 @@ def act(bot, nick, message, floor=0, announce=True):
         return NONE, 'botti'
 
     now = time.time()
-    key = strike_key(nick, getattr(user, 'user', None), user.host)
+    crowd = crowded(bot, nick, user.host)
+    key = strike_key(nick, getattr(user, 'user', None), user.host, crowd)
     level = max(next_level(key, now), floor)
     step = LADDER[level]
     if step != WARN and not chan.is_op(bot.nick):
@@ -864,7 +879,7 @@ def act(bot, nick, message, floor=0, announce=True):
             bot.say('%s: %s' % (nick, clean(message, KICK_BYTES)), CHANNEL)
     else:
         if step in (KNOCKOUT, BAN) and user.host:
-            mask = ban_mask(nick, getattr(user, 'user', None), user.host)
+            mask = ban_mask(nick, getattr(user, 'user', None), user.host, crowd)
             bot.write(('MODE', CHANNEL, '+b', mask))
             if step == KNOCKOUT:
                 unbans.append((now + KNOCKOUT_SECONDS, mask))
@@ -1068,7 +1083,7 @@ def doorway(bot, trigger):
         tell_ops(bot, format_report(time.strftime('%H:%M'), KICK, [nick], [], reason))
         return
 
-    key = strike_key(nick, trigger.user, host)
+    key = strike_key(nick, trigger.user, host, crowded(bot, nick, host))
     if strikes.get(key, {}).get('rejoin'):
         bot.say('%s: %s' % (nick, strikes[key]['rejoin']), CHANNEL)
         strikes[key]['rejoin'] = ''
@@ -1540,7 +1555,10 @@ if __name__ == '__main__':
     assert strike_key('mustikkasoppa', 'mustikkaso', 'PULINA.fi') == 'mustikkaso@pulina.fi'
     assert strike_key('x', None, 'pulina.fi') == 'x' and strike_key('x', '~y', 'koti.example.fi') == 'koti.example.fi'
     assert ban_mask('x', 'c6336407', 'pulina.fi') == '*!*c6336407@pulina.fi' and ban_mask('x', '~y', 'pulina.fi') == '*!*y@pulina.fi'
-    assert ban_mask('x', '~y', 'kapsi.fi') == '*!*y@kapsi.fi' and strike_key('x', 'y', 'KAPSI.fi') == 'y@kapsi.fi'
+    # Shells need no list: a confirmed ident or a second person from the host is enough
+    assert ban_mask('x', 'y', 'kapsi.fi') == '*!*y@kapsi.fi' and strike_key('x', 'y', 'KAPSI.fi') == 'y@kapsi.fi'
+    assert ban_mask('x', '~y', 'shell.example') == '*!*@shell.example' and ban_mask('x', '~y', 'shell.example', True) == '*!*y@shell.example'
+    assert strike_key('x', '~y', 'shell.example', True) == 'y@shell.example'
     assert ban_mask('x', '', 'pulina.fi') == 'x!*@*' and ban_mask('x', '~y', 'koti.example.fi') == '*!*@koti.example.fi'
     FakeChan.users['loungeri'] = SimpleNamespace(user='c6336407', host='pulina.fi')
     FakeChan.users['shelli'] = SimpleNamespace(user='mustikkaso', host='pulina.fi')

@@ -1,3 +1,7 @@
+### 1.11.5: 2026-12-20
+
+* Change shared hosts to be detected, not listed
+
 ### 1.11.4: 2026-12-20
 
 * Fix bans hitting everyone on kapsi.fi
