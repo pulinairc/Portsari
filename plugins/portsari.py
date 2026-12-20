@@ -175,8 +175,8 @@ SPAM_NETS = (ipaddress.ip_network('95.70.0.0/16'),)
 # 213.55.* without identd since 2008, under 15 nicks, was him.
 AUTOKICK_MASKS = ('lamaldoror*!*@*', '*!~moon@*', '*!~*@213.55.*')
 AUTOKICK_REASON = 'No spamming allowed'
-# The Lounge and the shell users all have this host; the ident tells them apart (The Lounge's is the IP in hex)
-SHARED_HOSTS = ('pulina.fi',)
+# Shell servers many people share; the ident tells them apart (The Lounge's is the IP in hex)
+SHARED_HOSTS = ('pulina.fi', 'kapsi.fi')
 
 # Raid mode: newcomers kicked one after another set +m, so regulars keep talking and new nicks cannot
 RAID_KICKS = 2
@@ -1540,6 +1540,7 @@ if __name__ == '__main__':
     assert strike_key('mustikkasoppa', 'mustikkaso', 'PULINA.fi') == 'mustikkaso@pulina.fi'
     assert strike_key('x', None, 'pulina.fi') == 'x' and strike_key('x', '~y', 'koti.example.fi') == 'koti.example.fi'
     assert ban_mask('x', 'c6336407', 'pulina.fi') == '*!*c6336407@pulina.fi' and ban_mask('x', '~y', 'pulina.fi') == '*!*y@pulina.fi'
+    assert ban_mask('x', '~y', 'kapsi.fi') == '*!*y@kapsi.fi' and strike_key('x', 'y', 'KAPSI.fi') == 'y@kapsi.fi'
     assert ban_mask('x', '', 'pulina.fi') == 'x!*@*' and ban_mask('x', '~y', 'koti.example.fi') == '*!*@koti.example.fi'
     FakeChan.users['loungeri'] = SimpleNamespace(user='c6336407', host='pulina.fi')
     FakeChan.users['shelli'] = SimpleNamespace(user='mustikkaso', host='pulina.fi')

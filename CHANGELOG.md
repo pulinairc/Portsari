@@ -1,3 +1,7 @@
+### 1.11.4: 2026-12-20
+
+* Fix bans hitting everyone on kapsi.fi
+
 ### 1.11.3: 2026-12-19
 
 * Fix private notes missing readers shown by IP
