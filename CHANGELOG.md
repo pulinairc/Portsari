@@ -1,14 +1,7 @@
-### 1.11.6: 2026-12-20
-
-* Change bans to the person, never the whole host
-
-### 1.11.5: 2026-12-20
-
-* Change shared hosts to be detected, not listed
-
 ### 1.11.4: 2026-12-20
 
-* Fix bans hitting everyone on kapsi.fi
+* Fix bans hitting everyone on a shared host
+* Add ban evasion detection for rejoiners
 
 ### 1.11.3: 2026-12-19
 

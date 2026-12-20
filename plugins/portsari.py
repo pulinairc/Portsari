@@ -70,6 +70,7 @@ NOTES_FILE = os.path.expanduser('~/portsari/notes.log')  # Private observations 
 SPEAKERS_FILE = os.path.expanduser('~/portsari/speakers.json')  # Every nick that has ever said a line on the channel
 FINNS_FILE = os.path.expanduser('~/portsari/finns.json')  # Nicks that have written Finnish, and the hosts they wrote it from
 ACTIONS_FILE = os.path.expanduser('~/portsari/actions.log')  # Every report sent to the ops
+BANS_FILE = os.path.expanduser('~/portsari/bans.json')  # Recent bans, watched for the same person coming back
 KUMMITUS_MEMORY = os.path.expanduser('~/.sopel/memory.json')  # kummitus's standing instructions from its users
 KUMMITUS_CODE = os.path.expanduser('~/.sopel/modules/aibot.py')  # kummitus's system prompts, read-only for Claude
 # Who gets the private notes: a nick and the exact ident@host it must be using right now. The idents carry no
@@ -180,6 +181,11 @@ AUTOKICK_REASON = 'No spamming allowed'
 RAID_KICKS = 2
 RAID_WINDOW = 900
 RAID_QUIET = 1800  # +m is lifted after this long without another newcomer kick
+# Ban evasion: a never-seen nick joining from a banned person's nick, host or /24 is that person again.
+# Watched while a knockout lasts, a permanent ban for STRIKE_DAYS, and no longer once an op lifts it.
+EVASION_KICK = 'Bannin kiertäminen ei käy. ' + RULES_LINK
+EVASION_LIMIT = 3  # Evaders from one /24 within AREA_BAN_SECONDS: then the area is banned for AREA_BAN_SECONDS
+AREA_BAN_SECONDS = 3600
 NEWCOMER_SECONDS = 1800  # A kick this soon after joining is a newcomer kick
 RAID_SAY = 'Kanava on hetken moderoitu (+m) häiriköinnin takia. Vakiokävijät voivat jutella normaalisti.'
 
@@ -371,6 +377,7 @@ heat = {'seen': None, 'called': 0}  # The (day, line) Haiku has looked up to, an
 joined_at = {}  # Lowercase nick -> when it joined, kept for NEWCOMER_SECONDS
 # ponytail: in memory only, a restart during a raid leaves +m for the ops to lift
 raid = {'on': False, 'until': 0, 'kicks': [], 'kicked': set()}  # kicks: (when, lowercase nick) in RAID_WINDOW
+evasions = []  # (when, /24) of each evader caught
 nick_verdicts = {}  # Lowercase nick -> why it is offensive, '' when it is fine
 
 
@@ -466,6 +473,113 @@ def ban_mask(nick, user, host):
     """Bans this person on the host, never everyone there."""
     who = person(nick, user, host)
     return '*!*%s' % who if who else '%s!*@*' % nick
+
+
+def load_bans():
+    try:
+        with open(BANS_FILE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return []
+
+
+bans = load_bans()  # {'nick', 'host', 'mask', 'until', 'lift'}: lift is when the ban itself goes, None for permanent
+
+
+def save_bans():
+    try:
+        with open(BANS_FILE, 'w') as f:
+            json.dump(bans, f)
+    except OSError as e:
+        LOGGER.error('[PORTSARI] Saving bans failed: %s' % e)
+
+
+def remember_ban(nick, user, host, lift, now):
+    """Watches a banned person's nick, host and /24 for a newcomer coming back."""
+    ban = {'nick': nick.lower(), 'host': (host or '').lower(), 'mask': ban_mask(nick, user, host).lower(),
+           'until': lift or now + STRIKE_DAYS * 86400, 'lift': lift}
+    bans[:] = [b for b in bans if b['until'] > now] + [ban]
+    save_bans()
+
+
+def area(host):
+    """The /24 (IPv6 /48) the host is in, or the host itself when it has no address."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ips = host_ips(host) if host else []
+        if not ips:
+            return (host or '').lower()
+        ip = ipaddress.ip_address(ips[0])
+    return str(ipaddress.ip_network('%s/%d' % (ip, 24 if ip.version == 4 else 48), strict=False))
+
+
+def evaded_ban(nick, user, host, now):
+    """The watched ban this joiner comes back from, by nick, or by host or /24 when the ident is unconfirmed, or None.
+    A server-confirmed ident is another real account on a shared machine, never the banned person in a new coat.
+    The banned person themself can only be here after an op let them in, so they are not evading."""
+    mine = ban_mask(nick, user, host).lower()
+    watched = [b for b in bans if b['until'] > now and b['mask'] != mine]
+    if not watched:
+        return None
+    by_nick = next((b for b in watched if nick.lower() == b['nick']), None)
+    if by_nick or (user and not user.startswith('~')):
+        return by_nick
+    host, near = (host or '').lower(), area(host)
+    return next((b for b in watched if host == b['host'] or near == area(b['host'])), None)
+
+
+def area_mask(host):
+    """A ban for the joiner's /24 when the host is an IPv4 address, else for the host."""
+    try:
+        if ipaddress.ip_address(host).version == 4:
+            return '*!*@%s.*' % host.rsplit('.', 1)[0]
+    except ValueError:
+        pass
+    return '*!*@%s' % host
+
+
+def catch_evader(bot, nick, user, host, key):
+    """Bans a newcomer who comes back from a ban, then the area after EVASION_LIMIT of them; else the nick check."""
+    now = time.time()
+    hit = evaded_ban(nick, user, host, now)
+    if not hit:
+        return check_nick(bot, nick, key)
+    chan = bot.channels.get(CHANNEL)
+    if not chan or not chan.users.get(bot.make_identifier(nick)) or not chan.is_op(bot.nick):
+        return
+
+    mask = ban_mask(nick, user, host)
+    bot.write(('MODE', CHANNEL, '+b', mask))
+    lift = hit['lift'] and max(hit['lift'], now + KNOCKOUT_SECONDS)
+    if lift:
+        unbans.append((lift, mask))
+    bot.kick(nick, CHANNEL, EVASION_KICK)
+    remember_ban(nick, user, host, lift, now)
+    why = 'kiersi bannia (%s, %s)' % (hit['nick'], hit['host'])
+
+    near = area(host)
+    evasions[:] = [e for e in evasions if now - e[0] < AREA_BAN_SECONDS] + [(now, near)]
+    # Regulars from the area keep it open: the area ban is for a rejoin loop, never for a shared network
+    regular_here = any(has_spoken(str(n)) and area(u.host) == near for n, u in chan.users.items())
+    if sum(1 for e in evasions if e[1] == near) >= EVASION_LIMIT and not regular_here:
+        wide = area_mask(host)
+        bot.write(('MODE', CHANNEL, '+b', wide))
+        unbans.append((now + AREA_BAN_SECONDS, wide))
+        why += '; %d kiertäjää samalta alueelta, %s bannattu tunniksi' % (EVASION_LIMIT, wide)
+    tell_ops(bot, format_report(time.strftime('%H:%M'), BAN, [nick], [], why))
+
+
+@sopel.plugin.event('MODE')
+def unbanned(bot, trigger):
+    """An op lifting a ban ends its watch."""
+    args = [str(a) for a in trigger.args]
+    if len(args) < 3 or args[0].lower() != CHANNEL or not args[1].startswith('-') or 'b' not in args[1]:
+        return
+    lifted = {a.lower() for a in args[2:]}
+    if any(b['mask'] in lifted for b in bans):
+        bans[:] = [b for b in bans if b['mask'] not in lifted]
+        save_bans()
 
 
 def next_level(key, now):
@@ -865,8 +979,10 @@ def act(bot, nick, message, floor=0, announce=True):
         if step in (KNOCKOUT, BAN) and user.host:
             mask = ban_mask(nick, getattr(user, 'user', None), user.host)
             bot.write(('MODE', CHANNEL, '+b', mask))
-            if step == KNOCKOUT:
-                unbans.append((now + KNOCKOUT_SECONDS, mask))
+            lift = now + KNOCKOUT_SECONDS if step == KNOCKOUT else None
+            if lift:
+                unbans.append((lift, mask))
+            remember_ban(nick, getattr(user, 'user', None), user.host, lift, now)
         bot.kick(nick, CHANNEL, clean(message, KICK_BYTES))
     # A slur kick skips the warning, so it is said when they come back
     rejoin = ''
@@ -1075,7 +1191,7 @@ def doorway(bot, trigger):
 
     # A nick that has never spoken gets its voice only once the nick check has passed it
     if spoken is False and not is_op(bot, nick):
-        threading.Thread(target=check_nick, args=(bot, nick, key), daemon=True).start()
+        threading.Thread(target=catch_evader, args=(bot, nick, trigger.user, host, key), daemon=True).start()
     elif may_voice(bot, nick, key):
         bot.write(('MODE', CHANNEL, '+v', nick))
 
@@ -1287,6 +1403,9 @@ if __name__ == '__main__':
     STRIKES_FILE = os.path.join(tempfile.mkdtemp(), 'strikes.json')
     NOTES_FILE = os.path.join(tempfile.mkdtemp(), 'notes.log')
     ACTIONS_FILE = os.path.join(tempfile.mkdtemp(), 'actions.log')
+    BANS_FILE = os.path.join(tempfile.mkdtemp(), 'bans.json')
+    bans.clear()
+    host_ips = lambda host: []  # No DNS in the self-check
 
     DAY_LOGS = tempfile.mkdtemp()
     LOG_MOUNT = DAY_LOGS
@@ -1610,4 +1729,38 @@ if __name__ == '__main__':
     fake.done.clear()
     renamed(fake, NickTrigger(nick='vakkari', user='bb', host='pulina.fi', new='PermaVirginHerk'))
     assert fake.done == [], fake.done
+
+    # Ban evasion: a newcomer back from a ban by nick, host or /24 is banned as a person; regulars are never touched
+    bans.clear(), evasions.clear(), unbans.clear()
+    speakers['nicks'] = {'vakkari'}
+    remember_ban('peikko', '~peikko', '203.0.113.5', None, time.time())
+    remember_ban('lyhyt', 'lyhyt', 'kapsi.fi', time.time() + KNOCKOUT_SECONDS, time.time())
+    for nick, user, host in (('vakkari', '~vak', '203.0.113.9'), ('uusi1', '~u1', '203.0.113.7'), ('PEIKKO', '~p', '198.51.100.1'),
+                             ('uusi3', '~u3', 'kapsi.fi'), ('vieras', '~v', '192.0.2.200'), ('kapsilainen', 'oma', 'kapsi.fi')):
+        FakeChan.users[nick] = SimpleNamespace(user=user, host=host)
+    fake.done.clear()
+    for nick, user, host in (('vakkari', '~vak', '203.0.113.9'), ('uusi1', '~u1', '203.0.113.7'), ('PEIKKO', '~p', '198.51.100.1'),
+                             ('uusi3', '~u3', 'kapsi.fi'), ('vieras', '~v', '192.0.2.200'), ('kapsilainen', 'oma', 'kapsi.fi')):
+        join(nick, user, host)
+    kicked_now = [d[1] for d in fake.done if d[0] == 'kick']
+    assert kicked_now == ['uusi1', 'PEIKKO', 'uusi3'], fake.done  # the regular, a stranger and a confirmed account stay
+    assert ('MODE', CHANNEL, '+b', '*!*u1@203.0.113.7') in fake.done and ('MODE', CHANNEL, '+b', '*!*u3@kapsi.fi') in fake.done
+    assert not [d for d in fake.done if d[-1] in ('*!*@kapsi.fi', '*!*@203.0.113.*')], fake.done  # no area ban yet
+    assert [u[1] for u in unbans] == ['*!*u3@kapsi.fi']  # back from a knockout: a knockout, not a permanent ban
+    # A rejoin loop: the third evader from one /24 bans the /24 for an hour, unless a regular from it is here
+    del FakeChan.users['vakkari']
+    FakeChan.users['uusi4'] = SimpleNamespace(user='~u4', host='203.0.113.8')
+    fake.done.clear()
+    join('uusi4', '~u4', '203.0.113.8')
+    assert ('MODE', CHANNEL, '+b', '*!*@203.0.113.*') not in fake.done  # two evaders so far
+    FakeChan.users['uusi5'] = SimpleNamespace(user='~u5', host='203.0.113.11')
+    join('uusi5', '~u5', '203.0.113.11')
+    assert ('MODE', CHANNEL, '+b', '*!*@203.0.113.*') in fake.done and unbans[-1][1] == '*!*@203.0.113.*', fake.done
+    # The banned person back after an op let them in is welcome, and an op's -b ends the watch
+    FakeChan.users['lyhyt'] = SimpleNamespace(user='lyhyt', host='kapsi.fi')
+    fake.done.clear()
+    join('lyhyt', 'lyhyt', 'kapsi.fi')
+    assert not [d for d in fake.done if d[0] == 'kick'], fake.done
+    unbanned(fake, SimpleNamespace(args=[CHANNEL, '-b', '*!*peikko@203.0.113.5']))
+    assert not [b for b in bans if b['mask'] == '*!*peikko@203.0.113.5'], bans
     print('Portsari self-check ok')
