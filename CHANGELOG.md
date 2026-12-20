@@ -1,7 +1,8 @@
 ### 1.11.4: 2026-12-20
 
 * Fix bans hitting everyone on a shared host
-* Add ban evasion detection for rejoiners
+* Add following people who return after a ban
+* Add recognising banned people by writing style
 
 ### 1.11.3: 2026-12-19
 
