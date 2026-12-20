@@ -1,3 +1,7 @@
+### 1.11.6: 2026-12-20
+
+* Change bans to the person, never the whole host
+
 ### 1.11.5: 2026-12-20
 
 * Change shared hosts to be detected, not listed
