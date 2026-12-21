@@ -1,3 +1,7 @@
+### 1.12.0: 2026-12-21
+
+* Add kick for name-and-age private message spam bots
+
 ### 1.11.4: 2026-12-20
 
 * Fix bans hitting everyone on a shared host

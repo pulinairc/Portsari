@@ -172,6 +172,10 @@ SPAM_LINE_RE = re.compile(r"leave my number here", re.IGNORECASE)
 # was one of them posting a photo link. Nick and ident change, the range does not. No identd and a nick that has
 # never spoken keep out any real person from the range.
 SPAM_NETS = (ipaddress.ip_network('95.70.0.0/16'),)
+# The private message spam bot (Janet19, Ara26): a name and 2 digits, a random mixed-case 8-letter ident. Since 2013
+# this matched 912 joins and no real person; an ident that is the nick itself (Lazyseal91) is a person.
+NAME_AGE_RE = re.compile(r'^([A-Z][a-z]+)\d\d$')
+RANDOM_IDENT_RE = re.compile(r'^(?=.*[a-z])(?=.*[A-Z])[A-Za-z]{8}$')
 # nick!user@host masks kicked and banned on join or on taking a nick, before they say a word. Lowercase.
 # The log flooder (lamaldoror, autre-amon, taisidoreducass) changes nick and Swisscom address, but every join from
 # 213.55.* without identd since 2008, under 15 nicks, was him.
@@ -805,6 +809,10 @@ def spam_bot(nick, user, host, spoken):
         return 'roskapostibotin osoite (%s@%s), ei aiempia rivejä kanavalla' % (user, host)
 
     ident = (user or '').lstrip('~')
+    name = NAME_AGE_RE.match(nick)
+    if name and RANDOM_IDENT_RE.match(ident) and not ident.lower().startswith(name.group(1).lower()[:4]):
+        return 'yksityisviestiroskapostibotin tunnusmerkit (%s@%s), ei aiempia rivejä kanavalla' % (user, host)
+
     # A short nick has room for the whole capitalised first name (fatviperTheo); regulars' 12-letter nicks have no capital
     long_enough = 13 <= len(nick) <= 15 or (9 <= len(nick) <= 12 and not nick.islower())
     if (long_enough and SPAM_NICK_RE.match(nick)
@@ -1622,10 +1630,15 @@ if __name__ == '__main__':
     assert not spam_bot('gladlimpetAnall', 'gladlimpe', '195.80.150.113', False)   # identd answers
     assert not spam_bot('gladlimpetAnall', '~gladlimpe', 'dsl-195.example.fi', False)  # has a hostname
     assert not spam_bot('Millatestaa', '~Millatest', '89.190.24.118', False)      # Pulina-app tester
+    assert spam_bot('Janet19', '~ixOgqFlQ', '198.51.100.146', False)
+    assert spam_bot('Ara26', '~jhWRNlwn', '2001:db8::26', False)
+    assert not spam_bot('Lazyseal91', '~Lazyseal', '198.51.100.100', False)      # ident is the nick: a person
+    assert not spam_bot('Janet19', '~ixogqflq', '198.51.100.146', False)
+    assert not spam_bot('Janet19', '~ixOgqFlQ', '198.51.100.146', True)
     assert not spam_bot('cristianixus', '~cristiani', '84.232.150.70', False)     # 12 characters, no capital
     assert not spam_bot('avantgardist', '~avantgard', '84.232.150.70', False)     # a regular's 12-letter nick
     assert spam_bot('fatviperTheo', '~fatviperT', '89.106.14.89', False)          # 12 characters with the name
-    assert not spam_bot('Carmen13', '~DjjeqPhO', '185.203.126.37', False)         # silent bots are left alone
+    assert spam_bot('Carmen13', '~DjjeqPhO', '185.203.126.37', False)             # spams privately on join
     assert not spam_bot('maunokoivistotk', '~zzzzzzzz', '1.2.3.4', False)         # ident is not the nick
     assert spam_bot('SheJessica', '~chat', '95.70.128.156', False)                 # girl photo bot
     assert not spam_bot('SheJessica', '~chat', '95.70.128.156', True)              # has spoken before
