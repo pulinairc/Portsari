@@ -30,7 +30,7 @@ Based on [Sopel IRC Bot](https://github.com/sopel-irc/) and Claude Code.
 ### At the door
 
 * Gives a voice to people who join, to a new nick once the nick has been checked
-* Kicks known spam bots and offensive nicks
+* Kickbans known spam bots, also those already on the channel, and kicks offensive nicks
 * Moderates the channel for a while (+m) when newcomers get kicked one after another, so regulars keep talking
 
 ### Tells the ops
