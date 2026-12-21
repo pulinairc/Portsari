@@ -1,3 +1,8 @@
+### 1.14.0: 2026-12-21
+
+* Change look-alike spam bot ban to ident and address
+* Add client version log for look-alike spam bots
+
 ### 1.13.0: 2026-12-21
 
 * Add kickban for spam bots already on the channel

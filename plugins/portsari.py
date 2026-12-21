@@ -168,6 +168,8 @@ RAW_IP_RE = re.compile(r'^(?:\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:]*$
 SPEAKER_RE = re.compile(rb'^\d\d:\d\d\s+(?:<[ @+%]?([^>\s]+)>|\* (\S+))', re.M)
 SPAM_KICK = 'Roskapostibotti'
 SWEEP_DELAY = 3  # Seconds after Portsari gets op, so Sopel has recorded it
+PM_SPAM_KICK = 'Näytät roskapostibotilta. Jos olet ihminen, vaihda identiksi esimerkiksi nimesi ja tule takaisin'
+VERSIONS_FILE = os.path.expanduser('~/portsari/versions.log')  # Client versions of look-alike bots, to learn if they differ from people
 SPAM_BAN_SECONDS = 86400  # Bots change address, so a mistaken ban on a reused IP lifts itself in a day
 # Its first line, whatever the nick: a joiner who has never spoken and posts it is kicked before the rest follows
 SPAM_LINE_RE = re.compile(r"leave my number here", re.IGNORECASE)
@@ -380,7 +382,8 @@ speakers = {'nicks': None, 'dirty': False}  # Lowercase nicks that have spoken; 
 speakers_lock = threading.Lock()
 finns = {'nicks': None, 'hosts': set(), 'dirty': False}  # Lowercase; None until loaded, so nobody is kicked on a guess
 finns_lock = threading.Lock()
-spam_banned = set()  # Hosts banned as spam bots, so a sweep and a join do not ban twice
+spam_banned = set()  # Masks banned as spam bots, so a sweep and a join do not ban twice
+version_asked = {}  # Lowercase nick -> host, for look-alike bots asked for their client version
 autokick_told = set()  # Autokicked nicks already reported, so a rejoin loop does not flood the ops
 progress_lock = threading.Lock()
 calmed = {}  # Nicks calmed down -> when
@@ -654,15 +657,46 @@ def heard(bot, nick, user, host, text):
         threading.Thread(target=style_match, args=(bot, nick, strike_key(nick, user, host)), daemon=True).start()
 
 
-def throw_out_spam(bot, nick, host, reason):
-    """Bans the spam bot's address for SPAM_BAN_SECONDS and kicks it."""
-    if host.lower() not in spam_banned:
-        spam_banned.add(host.lower())
-        mask = '*!*@%s' % host
-        bot.write(('MODE', CHANNEL, '+b', mask))
-        timed_unban(time.time() + SPAM_BAN_SECONDS, mask)
-    bot.kick(nick, CHANNEL, SPAM_KICK)
+def throw_out_spam(bot, nick, mask, kick, reason):
+    """Bans the mask for SPAM_BAN_SECONDS and kicks the nick."""
+    if mask.lower() in spam_banned:
+        return
+    spam_banned.add(mask.lower())
+    bot.write(('MODE', CHANNEL, '+b', mask))
+    timed_unban(time.time() + SPAM_BAN_SECONDS, mask)
+    bot.kick(nick, CHANNEL, kick)
     tell_ops(bot, format_report(time.strftime('%H:%M'), KICK, [nick], [], reason))
+
+
+def keep_out(bot, nick, user, host, spoken):
+    """Kickbans a spam bot. True when it did."""
+    reason = spam_bot(nick, user, host, spoken)
+    if reason:
+        throw_out_spam(bot, nick, '*!*@%s' % host, SPAM_KICK, reason)
+        return True
+
+    reason = pm_bot(nick, user, host, spoken)
+    if not reason:
+        return False
+    # A person can look the same, so only this ident is banned: a bot's next random ident is caught again
+    mask = '*!*%s@%s' % (user.lstrip('~'), host)
+    if mask.lower() not in spam_banned:
+        version_asked[nick.lower()] = host
+        append_line(VERSIONS_FILE, '%s %s %s kysytty' % (time.strftime('%Y-%m-%d %H:%M'), nick, host))
+        bot.say('\x01VERSION\x01', nick)
+    throw_out_spam(bot, nick, mask, PM_SPAM_KICK, reason)
+    return True
+
+
+@sopel.plugin.event('NOTICE')
+@sopel.plugin.ctcp('VERSION')
+@sopel.plugin.rule('.*')
+def version_reply(bot, trigger):
+    """Logs the client a look-alike bot says it runs."""
+    host = version_asked.pop(str(trigger.nick).lower(), None)
+    if host is None or trigger.ctcp != 'VERSION':
+        return
+    append_line(VERSIONS_FILE, '%s %s %s vastasi: %s' % (time.strftime('%Y-%m-%d %H:%M'), trigger.nick, host, clean(trigger.args[-1], TEXT_MAX)))
 
 
 def sweep_spam(bot):
@@ -671,12 +705,10 @@ def sweep_spam(bot):
     if not chan or not chan.is_op(bot.nick):
         return
     for nick, user in list(chan.users.items()):
-        nick, host = str(nick), getattr(user, 'host', '') or ''
-        if is_bot(bot, nick) or is_op(bot, nick) or host.lower() in spam_banned:
+        nick = str(nick)
+        if is_bot(bot, nick) or is_op(bot, nick):
             continue
-        reason = spam_bot(nick, getattr(user, 'user', None), host, has_spoken(nick))
-        if reason:
-            throw_out_spam(bot, nick, host, reason)
+        keep_out(bot, nick, getattr(user, 'user', None), getattr(user, 'host', '') or '', has_spoken(nick))
 
 
 @sopel.plugin.event('315')
@@ -853,15 +885,22 @@ def spam_bot(nick, user, host, spoken):
         return 'roskapostibotin osoite (%s@%s), ei aiempia rivejä kanavalla' % (user, host)
 
     ident = (user or '').lstrip('~')
-    name = NAME_AGE_RE.match(nick)
-    if name and RANDOM_IDENT_RE.match(ident) and not ident.lower().startswith(name.group(1).lower()[:4]):
-        return 'yksityisviestiroskapostibotin tunnusmerkit (%s@%s), ei aiempia rivejä kanavalla' % (user, host)
-
     # A short nick has room for the whole capitalised first name (fatviperTheo); regulars' 12-letter nicks have no capital
     long_enough = 13 <= len(nick) <= 15 or (9 <= len(nick) <= 12 and not nick.islower())
     if (long_enough and SPAM_NICK_RE.match(nick)
             and len(ident) >= 8 and nick.lower().startswith(ident.lower())):
         return 'roskapostibotin tunnusmerkit (%s@%s), ei aiempia rivejä kanavalla' % (user, host)
+    return ''
+
+
+def pm_bot(nick, user, host, spoken):
+    """Why the joiner looks like the private message spam bot, or '' when it does not."""
+    if spoken is not False or not (user or '').startswith('~') or not RAW_IP_RE.match(host or ''):
+        return ''
+    ident = user.lstrip('~')
+    name = NAME_AGE_RE.match(nick)
+    if name and RANDOM_IDENT_RE.match(ident) and not ident.lower().startswith(name.group(1).lower()[:4]):
+        return 'yksityisviestiroskapostibotin tunnusmerkit (%s@%s), ei aiempia rivejä kanavalla' % (user, host)
     return ''
 
 
@@ -1304,9 +1343,7 @@ def doorway(bot, trigger):
         return
 
     spoken = has_spoken(nick)
-    reason = spam_bot(nick, trigger.user, host, spoken)
-    if reason:
-        throw_out_spam(bot, nick, host, reason)
+    if keep_out(bot, nick, trigger.user, host, spoken):
         return
 
     key = strike_key(nick, trigger.user, host)
@@ -1533,6 +1570,7 @@ if __name__ == '__main__':
     STRIKES_FILE = os.path.join(tempfile.mkdtemp(), 'strikes.json')
     NOTES_FILE = os.path.join(tempfile.mkdtemp(), 'notes.log')
     ACTIONS_FILE = os.path.join(tempfile.mkdtemp(), 'actions.log')
+    VERSIONS_FILE = os.path.join(tempfile.mkdtemp(), 'versions.log')
     BANS_FILE = os.path.join(tempfile.mkdtemp(), 'bans.json')
     UNBANS_FILE = os.path.join(tempfile.mkdtemp(), 'unbans.json')
     SUSPECTS_FILE = os.path.join(tempfile.mkdtemp(), 'suspects.json')
@@ -1674,15 +1712,16 @@ if __name__ == '__main__':
     assert not spam_bot('gladlimpetAnall', 'gladlimpe', '195.80.150.113', False)   # identd answers
     assert not spam_bot('gladlimpetAnall', '~gladlimpe', 'dsl-195.example.fi', False)  # has a hostname
     assert not spam_bot('Millatestaa', '~Millatest', '89.190.24.118', False)      # Pulina-app tester
-    assert spam_bot('Janet19', '~ixOgqFlQ', '198.51.100.146', False)
-    assert spam_bot('Ara26', '~jhWRNlwn', '2001:db8::26', False)
-    assert not spam_bot('Lazyseal91', '~Lazyseal', '198.51.100.100', False)      # ident is the nick: a person
-    assert not spam_bot('Janet19', '~ixogqflq', '198.51.100.146', False)
-    assert not spam_bot('Janet19', '~ixOgqFlQ', '198.51.100.146', True)
+    assert pm_bot('Janet19', '~ixOgqFlQ', '198.51.100.146', False) and not spam_bot('Janet19', '~ixOgqFlQ', '198.51.100.146', False)
+    assert pm_bot('Ara26', '~jhWRNlwn', '2001:db8::26', False)
+    assert not pm_bot('Lazyseal91', '~Lazyseal', '198.51.100.100', False)      # ident is the nick: a person
+    assert not pm_bot('Janet19', '~ixogqflq', '198.51.100.146', False)
+    assert not pm_bot('Janet19', '~ixOgqFlQ', '198.51.100.146', True)
+    assert not pm_bot('Seppo65', '~seppo', '198.51.100.5', False)
     assert not spam_bot('cristianixus', '~cristiani', '84.232.150.70', False)     # 12 characters, no capital
     assert not spam_bot('avantgardist', '~avantgard', '84.232.150.70', False)     # a regular's 12-letter nick
     assert spam_bot('fatviperTheo', '~fatviperT', '89.106.14.89', False)          # 12 characters with the name
-    assert spam_bot('Carmen13', '~DjjeqPhO', '185.203.126.37', False)             # spams privately on join
+    assert pm_bot('Carmen13', '~DjjeqPhO', '185.203.126.37', False)               # spams privately on join
     assert not spam_bot('maunokoivistotk', '~zzzzzzzz', '1.2.3.4', False)         # ident is not the nick
     assert spam_bot('SheJessica', '~chat', '95.70.128.156', False)                 # girl photo bot
     assert not spam_bot('SheJessica', '~chat', '95.70.128.156', True)              # has spoken before
@@ -1706,9 +1745,17 @@ if __name__ == '__main__':
     fake.done.clear()
     # Bots already on the channel go too, once Portsari has op and the user list
     FakeChan.users['Janet19'] = SimpleNamespace(user='~ixOgqFlQ', host='198.51.100.146')
+    fake.said.clear()
     sweep_spam(fake)
     sweep_spam(fake)
-    assert fake.done == [('MODE', CHANNEL, '+b', '*!*@198.51.100.146'), ('kick', 'Janet19', SPAM_KICK)], fake.done
+    # The ban holds this ident only: a new random ident is caught again, a person with a normal ident gets in
+    assert fake.done == [('MODE', CHANNEL, '+b', '*!*ixOgqFlQ@198.51.100.146'), ('kick', 'Janet19', PM_SPAM_KICK)], fake.done
+    assert fake.said[0] == ('Janet19', '\x01VERSION\x01') and len([x for x in fake.said if 'VERSION' in x[1]]) == 1, fake.said
+    version_reply(fake, SimpleNamespace(nick='Janet19', host='198.51.100.146', ctcp='VERSION', args=['Portsari', 'mIRC v7.81']))
+    version_reply(fake, SimpleNamespace(nick='kaveri', host='x', ctcp='VERSION', args=['Portsari', 'HexChat']))  # not asked
+    with open(VERSIONS_FILE, encoding='utf-8') as f:
+        logged = f.read()
+    assert 'Janet19 198.51.100.146 kysytty' in logged and 'Janet19 198.51.100.146 vastasi: mIRC v7.81' in logged and 'kaveri' not in logged, logged
     del FakeChan.users['Janet19']
     unbans.clear()
     fake.done.clear()
