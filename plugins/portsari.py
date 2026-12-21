@@ -101,17 +101,20 @@ NOTE_REPEAT_SECONDS = 3600  # A second note about the same people within this is
 SENT_LINES = 40  # How many of today's sent notes and reports Claude sees, so it does not repeat them
 PAST_DAYS = 14  # Earlier notes and reports about the people talking now, so a pattern across days is seen
 PAST_LINES = 20
-STRIKE_DAYS = 30
+BAN_WATCH_DAYS = 30
 
 HIGH = 'high'
 MID = 'mid'
+MILD = 'mild'
 NONE = 'none'
 WARN = 'warning'
 KICK = 'kick'
 KNOCKOUT = 'knockout'
 BAN = 'ban'
 CALM = 'calm'  # A gentle word on the channel, not a strike
-LADDER = (WARN, KICK, KNOCKOUT, BAN)
+LADDERS = {MILD: (WARN, WARN, WARN, KICK), MID: (WARN, KICK, KNOCKOUT, BAN), HIGH: (KICK, KNOCKOUT, BAN)}
+STRIKE_DAYS = {MILD: 1, MID: 7, HIGH: 90}  # Each severity keeps its own record this long
+TIER_NAMES = {MILD: 'lievä', MID: 'keskitaso', HIGH: 'vakava'}
 ACTION_NAMES = {NONE: 'huomio', CALM: 'rauhoittelu', WARN: 'varoitus', KICK: 'potku', KNOCKOUT: 'knockout', BAN: 'banni'}
 
 # A kick word kicks the moment it is said, without asking Claude: only words with no innocent meaning.
@@ -192,9 +195,9 @@ RAID_KICKS = 2
 RAID_WINDOW = 900
 RAID_QUIET = 1800  # +m is lifted after this long without another newcomer kick
 # Returning after a ban: a never-seen nick with a banned person's nick, host, /24 or way of writing may be them again.
-# That alone bans nobody: they are followed and the ops told. Their first offence after it is a kick, the second a
-# permanent ban. Only a rejoin loop (RETURN_LIMIT returns from one /24 in AREA_BAN_SECONDS) is stopped at once.
-# Bans are watched while a knockout lasts, a permanent ban for STRIKE_DAYS, and no longer once an op lifts it.
+# That alone bans nobody: they are followed and the ops told. Their offences continue the banned person's record,
+# the first one at most a kick. Only a rejoin loop (RETURN_LIMIT returns from one /24 in AREA_BAN_SECONDS) is stopped at once.
+# Bans are watched while a knockout lasts, a permanent ban for BAN_WATCH_DAYS, and no longer once an op lifts it.
 EVASION_KICK = 'Bannin kiertäminen ei käy. ' + RULES_LINK
 RETURN_LIMIT = 3
 AREA_BAN_SECONDS = 3600
@@ -229,13 +232,13 @@ SCHEMA = {
             'items': {
                 'type': 'object',
                 'properties': {
-                    'severity': {'type': 'string', 'enum': [MID, HIGH]},
+                    'severity': {'type': 'string', 'enum': [MILD, MID, HIGH]},
                     'nicks': {'type': 'array', 'items': {'type': 'string'}},
                     'time': {'type': 'string', 'description': 'HH:MM of the first line of the incident'},
                     'rules': {'type': 'array', 'items': {'type': 'integer'}},
                     'act': {'type': 'boolean'},
                     'calm': {'type': 'boolean', 'description': 'With act false: say message on the channel as a gentle word, no strike'},
-                    'message': {'type': 'string', 'description': 'Shown on the channel as the warning, kick reason or calming word. Finnish, under 100 characters, no rule numbers, never quotes slurs. Empty when act and calm are false'},
+                    'message': {'type': 'string', 'description': 'Shown on the channel as the warning, kick reason or calming word. Finnish, under 100 characters, no rule numbers, no warning count, never quotes slurs. Empty when act and calm are false'},
                     'reason': {'type': 'string', 'description': 'For the ops. Finnish, under 100 characters'},
                 },
                 'required': ['severity', 'nicks', 'time', 'rules', 'act', 'calm', 'message', 'reason'],
@@ -286,20 +289,25 @@ because channels full of that make people anxious. At the same time it is a chan
 each other for years: swearing, rough banter, dark humour, sarcasm, teasing between friends, strong opinions and
 civil criticism of the rules are normal and are NOT rule breaks. When in doubt, do not report and do not act.
 
-Report only what an operator should know about:
-- high: slurs or racism, hate speech, sexual harassment, threats, doxxing, telling about, bragging about or glorifying illegal drug use,
-  calls to violence or war against a country, a group or a person, agitating against a group of people (rule 20),
-  someone who seems to be in a real crisis
-- mid: drunk, high or incoherent rambling that goes on, delusional, grandiose or paranoid talk that keeps coming even when
-  sober (secret missions, invasions, being targeted, strange claims nobody knows how to answer; rule 11), deliberate
-  provoking or trolling, personal insults aimed at someone, flooding, spam, someone who talks in English or another
-  language instead of Finnish (rule 3: Finnish only)
+Report only what an operator should know about, with its severity:
+- high: slurs or racism, hate speech, sexual harassment, threats, doxxing, calls to violence or war against a country,
+  a group or a person, agitating against a group of people (rule 20), someone who seems to be in a real crisis
+- mid: telling about, bragging about or glorifying illegal drug use, insults and name-calling aimed at someone,
+  harassment, going on with the same thing after warnings, drunk, high or incoherent rambling that goes on,
+  delusional, grandiose or paranoid talk that keeps coming even when sober (secret missions, invasions, being targeted,
+  strange claims nobody knows how to answer; rule 11), deliberate trolling, flooding, spam, someone who talks in
+  English or another language instead of Finnish (rule 3: Finnish only)
+- mild: an argument turning personal (rule 13): belittling, sniping, guessing at the other's motives or feelings,
+  judging someone's life or relationships, light provoking. Most rule 13 cases are mild.
 
-You decide only whether to act. Portsari then escalates by itself, per person: first a warning on the channel,
-then a kick, then a knockout (kick + 5 minute ban), then a permanent ban. Slurs and rule 3 skip the warning and start
-at the kick. Portsari kicks the clearest slurs by itself the moment they are said, whatever the context: report them,
-but they need no act from you.
-Strikes are forgotten after 30 days.
+You decide whether to act and how severe it is. Portsari then escalates by itself, per person and per severity:
+- mild: warnings 1/3, 2/3 and 3/3 on the channel, then a kick. Never a ban. Forgotten after a day.
+- mid: a warning, then a kick, a knockout (kick + 5 minute ban), then a permanent ban. Forgotten after 7 days.
+- high: a kick at once, then a knockout, then a permanent ban. Forgotten after 90 days.
+Rule 3 starts at the kick. Portsari kicks the clearest slurs by itself the moment they are said, whatever the context:
+report them, but they need no act from you.
+Coming back on another nick after a kick or a ban is not a rule break by itself: judge what they say now, with the
+severity of that. Portsari carries their record over when it can tell it is the same person.
 - act true: a real rule break someone should be told about, such as slurs, racism, hate speech, harassment, doxxing,
   drug bragging, spam, calls to violence or war, or drunk, incoherent or delusional talk, trolling or provoking that goes on,
   or someone talking in English or another language instead of Finnish (rule 3), even when friendly: one such sentence
@@ -312,15 +320,16 @@ Strikes are forgotten after 30 days.
   When unsure whether it is talk or a title, act false. Portsari also checks itself that the person has never written
   Finnish on any nick from the same address before it kicks.
 - calm true (with act false): the tone is sliding but nobody has broken a rule yet, such as an argument turning
-  personal. Portsari says your message on the channel to everyone in nicks, with no strike: a short, friendly word
+  personal. Portsari says your message on the channel to everyone in nicks, with no strike and no rule link: a short, friendly word
   that lets the talk go on, for example "Hyvä väittely, mutta pidetään se asiassa eikä toisissa". People may keep
   talking, also heatedly; calm them only when it is turning on each other. Calm the same people once: when they go on
   after it (you see it in what was sent today), act instead.
 Personal insults (rule 13) are about the person, not the topic. A heated disagreement, even a blunt "olet väärässä",
 is fine. Belittling the other is not: "et ymmärrä mistä puhut", "olet pihalla", "ulkoistanut ajattelun", mocking
-their intelligence, guessing at their motives or feelings, calling them childish or worse, in whatever words. When two
-people are at each other, put both in the same incident, also when one started it. When others are pulled in, include
-them. Do not wait for open insults: calm at the first clear belittling, act when it goes on or turns into insults.
+their intelligence, guessing at their motives or feelings, calling them childish or worse, in whatever words. Put in
+nicks only those who turned it personal: when two are at each other, both; someone who only answers on topic or asks
+them to stop is not in nicks. Do not wait for open insults: calm at the first clear belittling, act when it goes on
+(mild) or turns into name-calling (mid).
 Alcohol and drugs (rules 11 and 12): mentioning a beer, a sauna evening with drinks or a hangover is normal. Talking
 about one's own drinking non-stop is not: when someone keeps coming back to how much they drink, that they are
 drunk or getting drunk, for a long stretch or night after night, calm them first with rules 11 and 12
@@ -468,9 +477,10 @@ def said_before(today, nicks):
 def load_strikes():
     try:
         with open(STRIKES_FILE) as f:
-            return json.load(f)
+            loaded = json.load(f)
     except (OSError, ValueError):
         return {}
+    return {k: {MID: v} if 'level' in v else v for k, v in loaded.items()}
 
 
 strikes = load_strikes()
@@ -528,7 +538,7 @@ def timed_unban(lift, mask):
 def remember_ban(nick, user, host, lift, now):
     """Watches a banned person's nick, host, /24 and way of writing for them coming back."""
     ban = {'nick': nick.lower(), 'host': (host or '').lower(), 'mask': ban_mask(nick, user, host).lower(),
-           'until': lift or now + STRIKE_DAYS * 86400, 'lift': lift, 'lines': list(recent_lines.get(nick.lower(), []))}
+           'until': lift or now + BAN_WATCH_DAYS * 86400, 'lift': lift, 'lines': list(recent_lines.get(nick.lower(), []))}
     bans[:] = [b for b in bans if b['until'] > now] + [ban]
     save_bans()
 
@@ -575,7 +585,7 @@ def suspect(bot, nick, key, of, why, now):
     if key in suspects:
         return
     suspects[key] = {'of': of, 'why': why, 'at': now, 'offences': 0}
-    for old in [k for k, v in suspects.items() if now - v['at'] > STRIKE_DAYS * 86400]:
+    for old in [k for k, v in suspects.items() if now - v['at'] > BAN_WATCH_DAYS * 86400]:
         del suspects[old]
     save_json(SUSPECTS_FILE, suspects)
     tell_ops(bot, format_report(time.strftime('%H:%M'), NONE, [nick], [],
@@ -731,17 +741,35 @@ def unbanned(bot, trigger):
         save_bans()
 
 
-def next_level(key, now):
-    """The ladder step this person is due: one up from the last strike, back to a warning after STRIKE_DAYS."""
-    last = strikes.get(key)
-    if not last or now - last['at'] > STRIKE_DAYS * 86400:
+def next_level(key, tier, now):
+    """The step this person is due on the tier's ladder: one up from the last strike, back to the start after its STRIKE_DAYS."""
+    last = strikes.get(key, {}).get(tier)
+    if not last or now - last['at'] > STRIKE_DAYS[tier] * 86400:
         return 0
-    return min(last['level'] + 1, len(LADDER) - 1)
+    return min(last['level'] + 1, len(LADDERS[tier]) - 1)
 
 
-def record_strike(key, level, now, rejoin=''):
-    strikes[key] = {'level': level, 'at': now, 'rejoin': rejoin}
+def record_strike(key, tier, level, now, rejoin=''):
+    strikes.setdefault(key, {})[tier] = {'level': level, 'at': now, 'rejoin': rejoin}
     save_strikes()
+
+
+def banned_key(nick):
+    """The strike key of a watched banned nick."""
+    ban = next((b for b in bans if b['nick'] == nick), None)
+    if not ban or not ban['mask'].startswith('*!*'):
+        return nick
+    return ban['mask'][3:]
+
+
+def warning(ladder, level, said):
+    """'Varoitus 2/3: ...', with what comes after the last warning."""
+    total = ladder.count(WARN)
+    head = 'Varoitus %d/%d' % (level + 1, total) if total > 1 else 'Varoitus'
+    after = ladder[level + 1] if level + 1 < len(ladder) else None
+    if after and after != WARN:
+        head += ', seuraavaksi %s' % ACTION_NAMES[after]
+    return '%s: %s' % (head, said)
 
 
 def save_strikes():
@@ -1027,8 +1055,9 @@ def clean(text, limit=REASON_MAX):
     return head.rstrip() + '…'
 
 
-def format_report(clock, action, nicks, rules, reason):
-    rule_text = (' (sääntö %s)' % ', '.join(str(r) for r in rules)) if rules else ''
+def format_report(clock, action, nicks, rules, reason, tier=None):
+    parts = ([TIER_NAMES[tier]] if tier else []) + (['sääntö %s' % ', '.join(str(r) for r in rules)] if rules else [])
+    rule_text = ' (%s)' % ', '.join(parts) if parts else ''
     return '%s %s %s%s: %s' % (clock, ACTION_NAMES[action], ', '.join(nicks), rule_text, clean(reason, TEXT_MAX))
 
 
@@ -1116,8 +1145,8 @@ def tell_owner(bot, note):
             bot.say(text, nick, max_messages=MESSAGE_PARTS)
 
 
-def act(bot, nick, message, floor=0, announce=True):
-    """Takes the next ladder step on one nick, at least LADDER[floor]. Returns (step, why not)."""
+def act(bot, nick, message, tier=MID, floor=None):
+    """Takes the next step of the tier's ladder on one nick, at least floor. Returns (step, why not)."""
     chan = bot.channels.get(CHANNEL)
     user = chan.users.get(bot.make_identifier(nick)) if chan else None
     if not user:
@@ -1126,19 +1155,23 @@ def act(bot, nick, message, floor=0, announce=True):
         return NONE, 'botti'
 
     now = time.time()
+    ladder = LADDERS[tier]
     key = strike_key(nick, getattr(user, 'user', None), user.host)
-    level = max(next_level(key, now), floor)
+    level = next_level(key, tier, now)
+    if floor in ladder:
+        level = max(level, ladder.index(floor))
     followed = suspects.get(key)
     if followed:
-        # Maybe a banned person back: never banned on the first offence, banned for good on the second
-        level = LADDER.index(BAN) if followed['offences'] else LADDER.index(KICK)
-    step = LADDER[level]
+        # Maybe a banned person back: their record continues, but until a first kick at most a kick
+        level = max(level, next_level(banned_key(followed['of']), tier, now))
+        if not followed['offences'] and KICK in ladder:
+            level = min(level, ladder.index(KICK))
+    step = ladder[level]
     if step != WARN and not chan.is_op(bot.nick):
         return NONE, 'Portsarilla ei ole oppeja, %s jäi tekemättä' % ACTION_NAMES[step]
 
     if step == WARN:
-        if announce:
-            bot.say('%s: %s' % (nick, clean(message, KICK_BYTES)), CHANNEL)
+        bot.say('%s: %s' % (nick, warning(ladder, level, clean(message, KICK_BYTES))), CHANNEL)
     else:
         if step in (KNOCKOUT, BAN) and user.host:
             mask = ban_mask(nick, getattr(user, 'user', None), user.host)
@@ -1148,12 +1181,12 @@ def act(bot, nick, message, floor=0, announce=True):
                 timed_unban(lift, mask)
             remember_ban(nick, getattr(user, 'user', None), user.host, lift, now)
         bot.kick(nick, CHANNEL, clean(message, KICK_BYTES))
-    # A slur kick skips the warning, so it is said when they come back
+    # A kick without a warning before it is followed by what comes next, said when they come back
     rejoin = ''
-    if floor and step != BAN:
-        rejoin = '%s Seuraavaksi %s.' % (clean(message, KICK_BYTES), ACTION_NAMES[LADDER[level + 1]])
-    record_strike(key, level, now, rejoin)
-    if followed:
+    if step != WARN and (floor or WARN not in ladder[:level]) and level + 1 < len(ladder):
+        rejoin = '%s Seuraavaksi %s.' % (clean(message, KICK_BYTES), ACTION_NAMES[ladder[level + 1]])
+    record_strike(key, tier, level, now, rejoin)
+    if followed and step != WARN:
         followed['offences'] += 1
         save_json(SUSPECTS_FILE, suspects)
     return step, None
@@ -1165,41 +1198,33 @@ def handle(bot, incident, spoke, acted, slurred=(), english=(), kicked=()):
     if not nicks:
         return
     nicks = [n for n in nicks if n in spoke] or nicks
-    if incident['severity'] == HIGH:
+    tier = incident['severity'] if incident['severity'] in LADDERS else MID
+    if tier == HIGH:
         critical_alert(incident['time'], nicks, incident['reason'])
 
     said = cite(incident['message'], incident['rules']) if incident['message'].strip() else ''
     if not incident['act'] or not said:
-        step = CALM if incident.get('calm') and calm_down(bot, nicks, said) else NONE
-        tell_ops(bot, format_report(incident['time'], step, nicks, incident['rules'], incident['reason']))
+        step = CALM if incident.get('calm') and calm_down(bot, nicks, clean(incident['message'])) else NONE
+        tell_ops(bot, format_report(incident['time'], step, nicks, incident['rules'], incident['reason'], tier))
         return
 
-    named = []
     for nick in nicks:
         if nick in acted:
             continue
-        message, floor, failed = said, 0, None
-        if incident['severity'] == HIGH and nick in slurred:
-            floor = LADDER.index(KICK)
+        message, nick_tier, floor, failed = said, tier, None, None
         if FINNISH_RULE in incident['rules']:
             chan = bot.channels.get(CHANNEL)
             user = chan.users.get(bot.make_identifier(nick)) if chan else None
-            message, floor = FINNISH_KICK, LADDER.index(KICK)
+            message, nick_tier, floor = FINNISH_KICK, MID, KICK
             failed = finnish_reason(nick, user.host if user else None, english) or None
         if nick not in spoke:
             failed = 'ei puhunut tässä jaksossa'
         if nick in kicked:
             failed = 'potkaistiin jo heti sanasta'
-        step, failed = (NONE, failed) if failed else act(bot, nick, message, floor, announce=False)
+        step, failed = (NONE, failed) if failed else act(bot, nick, message, nick_tier, floor)
         acted.add(nick)
-        if step != NONE:
-            named.append((nick, step))
         reason = incident['reason'] if not failed else '%s. Ei tehty: %s' % (incident['reason'], failed)
-        tell_ops(bot, format_report(incident['time'], step, [nick], incident['rules'], reason))
-
-    # One warning to everyone it concerns, also those kicked right after it
-    if any(step == WARN for _, step in named):
-        bot.say('%s: %s' % (', '.join(n for n, _ in named), clean(said, KICK_BYTES)), CHANNEL)
+        tell_ops(bot, format_report(incident['time'], step, [nick], incident['rules'], reason, nick_tier))
 
 
 def calm_down(bot, nicks, message):
@@ -1318,7 +1343,7 @@ def end_raid(bot):
 def may_voice(bot, nick, key):
     """Outside +m everyone without a strike. Under Portsari's own +m only known speakers not kicked in this raid;
     under an op's +m the ops decide."""
-    if is_op(bot, nick) or next_level(key, time.time()) != 0:
+    if is_op(bot, nick) or any(next_level(key, t, time.time()) for t in (MID, HIGH)):
         return False
     if not bot.channels[CHANNEL].modes.get('m'):
         return True
@@ -1347,10 +1372,11 @@ def doorway(bot, trigger):
         return
 
     key = strike_key(nick, trigger.user, host)
-    if strikes.get(key, {}).get('rejoin'):
-        bot.say('%s: %s' % (nick, strikes[key]['rejoin']), CHANNEL)
-        strikes[key]['rejoin'] = ''
-        save_strikes()
+    for record in strikes.get(key, {}).values():
+        if record.get('rejoin'):
+            bot.say('%s: %s' % (nick, record['rejoin']), CHANNEL)
+            record['rejoin'] = ''
+            save_strikes()
 
     # A nick that has never spoken gets its voice only once the nick check has passed it
     if spoken is False and not is_op(bot, nick):
@@ -1373,9 +1399,9 @@ def collect(bot, trigger):
         return
 
     if SLUR_KICK_RE.search(trigger.plain) and not is_bot(bot, nick) and not is_op(bot, nick):
-        step, failed = act(bot, nick, cite(SLUR_KICK, [SLUR_RULE]), LADDER.index(KICK))
+        step, failed = act(bot, nick, cite(SLUR_KICK, [SLUR_RULE]), HIGH)
         reason = 'halventava nimitys' if not failed else 'halventava nimitys. Ei tehty: %s' % failed
-        tell_ops(bot, format_report(time.strftime('%H:%M'), step, [nick], [SLUR_RULE], reason))
+        tell_ops(bot, format_report(time.strftime('%H:%M'), step, [nick], [SLUR_RULE], reason, HIGH))
 
     if finns['nicks'] is not None and looks_finnish(trigger.plain):
         finns['nicks'].add(nick.lower())
@@ -1621,10 +1647,26 @@ if __name__ == '__main__':
 
     steps = [act(fake, 'hiippari', 'Rasismi ei käy (sääntö 15)')[0] for _ in range(5)]
     assert steps == [WARN, KICK, KNOCKOUT, BAN, BAN], steps
-    assert fake.said[0] == (CHANNEL, 'hiippari: Rasismi ei käy (sääntö 15)')
+    assert fake.said[0] == (CHANNEL, 'hiippari: Varoitus, seuraavaksi potku: Rasismi ei käy (sääntö 15)'), fake.said
     assert ('MODE', CHANNEL, '+b', '*!*hiippari@koti.example.fi') in fake.done and len(unbans) == 1
-    strikes['hiippari@koti.example.fi']['at'] -= (STRIKE_DAYS + 1) * 86400
+    strikes['hiippari@koti.example.fi'][MID]['at'] -= (STRIKE_DAYS[MID] + 1) * 86400
     assert act(fake, 'hiippari', 'x')[0] == WARN
+    # Mild: three counted warnings, then kicks and never a ban, forgotten the next day; its own record
+    fake.said.clear()
+    fake.done.clear()
+    steps = [act(fake, 'hiippari', 'Pidetään se asiassa', MILD)[0] for _ in range(5)]
+    assert steps == [WARN, WARN, WARN, KICK, KICK] and not [d for d in fake.done if d[0] == 'MODE'], (steps, fake.done)
+    assert [x[1] for x in fake.said] == ['hiippari: Varoitus 1/3: Pidetään se asiassa', 'hiippari: Varoitus 2/3: Pidetään se asiassa',
+                                         'hiippari: Varoitus 3/3, seuraavaksi potku: Pidetään se asiassa'], fake.said
+    strikes['hiippari@koti.example.fi'][MILD]['at'] -= 2 * 86400
+    assert act(fake, 'hiippari', 'x', MILD)[0] == WARN and strikes['hiippari@koti.example.fi'][MID]['level'] == 0
+    # High: a kick at once
+    assert act(fake, 'hiippari', 'x', HIGH)[0] == KICK
+    # The old single ladder is read as the mid one
+    with open(STRIKES_FILE, 'w') as f:
+        json.dump({'vanha@x.example': {'level': 1, 'at': 5, 'rejoin': ''}}, f)
+    assert load_strikes()['vanha@x.example'] == {MID: {'level': 1, 'at': 5, 'rejoin': ''}}
+    save_strikes()
     assert act(fake, 'nobody', 'x') == (NONE, 'ei ole enää kanavalla')
 
     fake.said.clear()
@@ -1793,10 +1835,10 @@ if __name__ == '__main__':
     join('rasisti', '~rasisti', 'rasisti.example')
     assert fake.said == [(CHANNEL, 'rasisti: Rasismi ei käy. Sääntö 15 (Ei rasismia). ' + RULES_LINK + ' Seuraavaksi knockout.')], fake.said
     handle(fake, slur, {'rasisti'}, set(), {'rasisti'})
-    assert strikes['rasisti@rasisti.example']['level'] == LADDER.index(KNOCKOUT) and strikes['rasisti@rasisti.example']['rejoin'].endswith('banni.')
+    assert strikes['rasisti@rasisti.example'][HIGH]['level'] == LADDERS[HIGH].index(KNOCKOUT) and strikes['rasisti@rasisti.example'][HIGH]['rejoin'].endswith('banni.')
     FakeChan.users['kaveri2'] = SimpleNamespace(host='kaveri2.example')
     handle(fake, dict(slur, nicks=['kaveri2'], severity=MID), {'kaveri2'}, set(), {'kaveri2'})
-    assert fake.said[-1] == (CHANNEL, 'kaveri2: Rasismi ei käy. Sääntö 15 (Ei rasismia). ' + RULES_LINK), fake.said  # not high: the usual warning
+    assert fake.said[-1] == (CHANNEL, 'kaveri2: Varoitus, seuraavaksi potku: Rasismi ei käy. Sääntö 15 (Ei rasismia). ' + RULES_LINK), fake.said  # not high: a warning
     # English starts at the kick too
     assert looks_english('jalwelagi: how are you ?') and looks_english("I'm okayish. Going to work soon")
     assert not looks_english('aa ainiin täällä pitää puhua vaan suomea. okie dokie.') and not looks_english('Hi Everyone')
@@ -1820,18 +1862,25 @@ if __name__ == '__main__':
     handle(fake, dict(english, nicks=['Finni']), {'Finni'}, set(), english={'Finni'})
     assert len(fake.done) == done, fake.done  # list not loaded: nobody is kicked on a guess
 
-    # A quarrel: one warning names both, the one with an earlier strike is kicked as well
+    # A mild quarrel: each gets their own count, the one with an earlier warning a later one; nobody kicked
     FakeChan.users['bro'] = SimpleNamespace(host='bro.example')
     FakeChan.users['lumi'] = SimpleNamespace(host='lumi.example')
-    strikes['lumi'] = {'level': 0, 'at': time.time(), 'rejoin': ''}
+    strikes['lumi'] = {MILD: {'level': 0, 'at': time.time(), 'rejoin': ''}}
     fake.said.clear()
     fake.done.clear()
-    quarrel = {'severity': MID, 'nicks': ['bro', 'lumi'], 'time': '01:02', 'rules': [13], 'act': True, 'calm': False,
-               'message': 'Henkilökohtaisuudet pois (sääntö 13)', 'reason': 'molemminpuolista haukkumista'}
+    quarrel = {'severity': MILD, 'nicks': ['bro', 'lumi'], 'time': '01:02', 'rules': [13], 'act': True, 'calm': False,
+               'message': 'Henkilökohtaisuudet pois (sääntö 13)', 'reason': 'molemminpuolista vähättelyä'}
     handle(fake, quarrel, {'bro', 'lumi'}, set())
     quarrel_said = 'Henkilökohtaisuudet pois. Sääntö 13 (Älä loukkaa muita). ' + RULES_LINK
-    assert fake.said == [(CHANNEL, 'bro, lumi: ' + quarrel_said)], fake.said
-    assert fake.done == [('kick', 'lumi', quarrel_said)], fake.done
+    assert fake.said == [(CHANNEL, 'bro: Varoitus 1/3: ' + quarrel_said), (CHANNEL, 'lumi: Varoitus 2/3: ' + quarrel_said)], fake.said
+    assert fake.done == [], fake.done
+    with open(ACTIONS_FILE, encoding='utf-8') as f:
+        assert 'varoitus bro (lievä, sääntö 13): molemminpuolista' in f.read()
+    # The same as mid: the one with an earlier mid strike is kicked
+    strikes['lumi'][MID] = {'level': 0, 'at': time.time(), 'rejoin': ''}
+    fake.said.clear()
+    handle(fake, dict(quarrel, severity=MID), {'bro', 'lumi'}, set())
+    assert fake.said == [(CHANNEL, 'bro: Varoitus, seuraavaksi potku: ' + quarrel_said)] and fake.done == [('kick', 'lumi', quarrel_said)], (fake.said, fake.done)
     # Calming: a word to both, no strike, and only once in CALM_SECONDS
     FakeChan.users['eka'] = SimpleNamespace(host='eka.example')
     FakeChan.users['toka'] = SimpleNamespace(host='toka.example')
@@ -1839,7 +1888,7 @@ if __name__ == '__main__':
     calm = dict(quarrel, nicks=['eka', 'toka'], act=False, calm=True, message='Pidetään se asiassa eikä toisissa')
     handle(fake, calm, {'eka', 'toka'}, set())
     handle(fake, calm, {'eka', 'toka'}, set())
-    assert fake.said == [(CHANNEL, 'eka, toka: Pidetään se asiassa eikä toisissa. Sääntö 13 (Älä loukkaa muita). ' + RULES_LINK)], fake.said
+    assert fake.said == [(CHANNEL, 'eka, toka: Pidetään se asiassa eikä toisissa')], fake.said  # no rule link on a calm word
     assert 'eka.example' not in strikes and 'toka.example' not in strikes
     assert is_night(23) and is_night(0) and is_night(6) and not is_night(7) and not is_night(21)
     assert 'the operators are asleep' in build_input([], ['1'], night=True) and 'asleep' not in build_input([], ['1'])
@@ -1938,8 +1987,10 @@ if __name__ == '__main__':
     assert not [d for d in fake.done if d[0] == 'kick' or d[2] == '+b'], fake.done  # nobody is banned for coming back
     assert set(suspects) == {'u1@203.0.113.7', 'p@198.51.100.1', 'u3@kapsi.fi'}, suspects  # not a regular, a stranger, a confirmed account or the banned person
     assert len([t for t in fake.said if 'saattaa olla bannattu' in t[1]]) == 3 * len(channel_ops(fake)), fake.said
-    # A followed person's first offence is a kick, the second a permanent ban
+    # A followed person continues the banned one's record in that severity, the first offence at most a kick
+    record_strike('peikko@203.0.113.5', MID, LADDERS[MID].index(BAN), time.time())
     fake.done.clear()
+    assert act(fake, 'uusi1', 'x', MILD)[0] == WARN  # nothing mild on record: a warning
     assert act(fake, 'uusi1', 'x')[0] == KICK and act(fake, 'uusi1', 'x')[0] == BAN
     assert ('MODE', CHANNEL, '+b', '*!*u1@203.0.113.7') in fake.done and '*!*u1@203.0.113.7' not in [u[1] for u in unbans]
     # A rejoin loop: the third return from one /24 within the hour bans it and the area for an hour

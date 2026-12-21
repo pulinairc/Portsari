@@ -22,7 +22,7 @@ Based on [Sopel IRC Bot](https://github.com/sopel-irc/) and Claude Code.
 
 ### Acts step by step
 
-* Warning, kick, short ban, then a permanent ban, per person. Strikes are forgotten after 30 days
+* Three levels: mild gets 3 counted warnings and then a kick, medium a warning, kick, short ban and ban, severe a kick at once. Records last a day, 7 days and 90 days
 * Kicks the clearest slurs the moment they are said
 * Keeps the channel Finnish only
 * Never touches ops or the channel's bots

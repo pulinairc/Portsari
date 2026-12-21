@@ -1,3 +1,9 @@
+### 1.15.0: 2026-12-22
+
+* Add mild, medium and severe levels with own records
+* Add warning count to warnings
+* Remove rule link from calming words
+
 ### 1.14.0: 2026-12-21
 
 * Change look-alike spam bot ban to ident and address
