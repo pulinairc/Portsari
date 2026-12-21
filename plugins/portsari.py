@@ -70,6 +70,7 @@ NOTES_FILE = os.path.expanduser('~/portsari/notes.log')  # Private observations 
 SPEAKERS_FILE = os.path.expanduser('~/portsari/speakers.json')  # Every nick that has ever said a line on the channel
 FINNS_FILE = os.path.expanduser('~/portsari/finns.json')  # Nicks that have written Finnish, and the hosts they wrote it from
 ACTIONS_FILE = os.path.expanduser('~/portsari/actions.log')  # Every report sent to the ops
+UNBANS_FILE = os.path.expanduser('~/portsari/unbans.json')  # Timed bans still to lift, kept over a restart
 BANS_FILE = os.path.expanduser('~/portsari/bans.json')  # Recent bans, watched for the same person coming back
 SUSPECTS_FILE = os.path.expanduser('~/portsari/suspects.json')  # Who may be a banned person back, followed
 KUMMITUS_MEMORY = os.path.expanduser('~/.sopel/memory.json')  # kummitus's standing instructions from its users
@@ -166,6 +167,8 @@ SPAM_NICK_RE = re.compile(r'^[a-z]{6,}[A-Z]?[a-z]*$')
 RAW_IP_RE = re.compile(r'^(?:\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:]*$')
 SPEAKER_RE = re.compile(rb'^\d\d:\d\d\s+(?:<[ @+%]?([^>\s]+)>|\* (\S+))', re.M)
 SPAM_KICK = 'Roskapostibotti'
+SWEEP_DELAY = 3  # Seconds after Portsari gets op, so Sopel has recorded it
+SPAM_BAN_SECONDS = 86400  # Bots change address, so a mistaken ban on a reused IP lifts itself in a day
 # Its first line, whatever the nick: a joiner who has never spoken and posts it is kicked before the rest follows
 SPAM_LINE_RE = re.compile(r"leave my number here", re.IGNORECASE)
 # The "girl photo" spam bot (GirL24, Natasa25F, SheJessica): every join from this Turkish range since 2016, 11 in all,
@@ -377,7 +380,7 @@ speakers = {'nicks': None, 'dirty': False}  # Lowercase nicks that have spoken; 
 speakers_lock = threading.Lock()
 finns = {'nicks': None, 'hosts': set(), 'dirty': False}  # Lowercase; None until loaded, so nobody is kicked on a guess
 finns_lock = threading.Lock()
-spam_kicked = set()  # Hosts kicked as spam bots: a second join from the same host is let in, so a mistake mends itself
+spam_banned = set()  # Hosts banned as spam bots, so a sweep and a join do not ban twice
 autokick_told = set()  # Autokicked nicks already reported, so a rejoin loop does not flood the ops
 progress_lock = threading.Lock()
 calmed = {}  # Nicks calmed down -> when
@@ -511,6 +514,14 @@ def save_bans():
     save_json(BANS_FILE, bans)
 
 
+unbans[:] = load_json(UNBANS_FILE, [])
+
+
+def timed_unban(lift, mask):
+    unbans.append([lift, mask])
+    save_json(UNBANS_FILE, unbans)
+
+
 def remember_ban(nick, user, host, lift, now):
     """Watches a banned person's nick, host, /24 and way of writing for them coming back."""
     ban = {'nick': nick.lower(), 'host': (host or '').lower(), 'mask': ban_mask(nick, user, host).lower(),
@@ -580,7 +591,7 @@ def rejoin_loop(bot, nick, user, host, now):
         return False
     for mask in (ban_mask(nick, user, host), area_mask(host)):
         bot.write(('MODE', CHANNEL, '+b', mask))
-        unbans.append((now + AREA_BAN_SECONDS, mask))
+        timed_unban(now + AREA_BAN_SECONDS, mask)
     bot.kick(nick, CHANNEL, EVASION_KICK)
     tell_ops(bot, format_report(time.strftime('%H:%M'), KNOCKOUT, [nick], [],
                                 'liittyi uudelleen %d. kerran tunnin sisällä samalta alueelta, %s bannattu tunniksi'
@@ -643,10 +654,43 @@ def heard(bot, nick, user, host, text):
         threading.Thread(target=style_match, args=(bot, nick, strike_key(nick, user, host)), daemon=True).start()
 
 
+def throw_out_spam(bot, nick, host, reason):
+    """Bans the spam bot's address for SPAM_BAN_SECONDS and kicks it."""
+    if host.lower() not in spam_banned:
+        spam_banned.add(host.lower())
+        mask = '*!*@%s' % host
+        bot.write(('MODE', CHANNEL, '+b', mask))
+        timed_unban(time.time() + SPAM_BAN_SECONDS, mask)
+    bot.kick(nick, CHANNEL, SPAM_KICK)
+    tell_ops(bot, format_report(time.strftime('%H:%M'), KICK, [nick], [], reason))
+
+
+def sweep_spam(bot):
+    """Throws out spam bots already on the channel, not only those joining."""
+    chan = bot.channels.get(CHANNEL)
+    if not chan or not chan.is_op(bot.nick):
+        return
+    for nick, user in list(chan.users.items()):
+        nick, host = str(nick), getattr(user, 'host', '') or ''
+        if is_bot(bot, nick) or is_op(bot, nick) or host.lower() in spam_banned:
+            continue
+        reason = spam_bot(nick, getattr(user, 'user', None), host, has_spoken(nick))
+        if reason:
+            throw_out_spam(bot, nick, host, reason)
+
+
+@sopel.plugin.event('315')
+def users_known(bot, trigger):
+    """End of WHO: the hosts of everyone on the channel are known."""
+    sweep_spam(bot)
+
+
 @sopel.plugin.event('MODE')
 def unbanned(bot, trigger):
     """An op lifting a ban ends its watch."""
     args = [str(a) for a in trigger.args]
+    if len(args) >= 3 and args[0].lower() == CHANNEL and args[1].startswith('+') and 'o' in args[1] and bot.nick in args[2:]:
+        threading.Timer(SWEEP_DELAY, sweep_spam, args=(bot,)).start()
     if len(args) < 3 or args[0].lower() != CHANNEL or not args[1].startswith('-') or 'b' not in args[1]:
         return
     lifted = {a.lower() for a in args[2:]}
@@ -1062,7 +1106,7 @@ def act(bot, nick, message, floor=0, announce=True):
             bot.write(('MODE', CHANNEL, '+b', mask))
             lift = now + KNOCKOUT_SECONDS if step == KNOCKOUT else None
             if lift:
-                unbans.append((lift, mask))
+                timed_unban(lift, mask)
             remember_ban(nick, getattr(user, 'user', None), user.host, lift, now)
         bot.kick(nick, CHANNEL, clean(message, KICK_BYTES))
     # A slur kick skips the warning, so it is said when they come back
@@ -1189,7 +1233,7 @@ def check_nick(bot, nick, key=None):
 
     mask = '%s!*@*' % nick
     bot.write(('MODE', CHANNEL, '+b', mask))
-    unbans.append((time.time() + NICK_BAN_SECONDS, mask))
+    timed_unban(time.time() + NICK_BAN_SECONDS, mask)
     bot.kick(nick, CHANNEL, NICK_KICK)
     tell_ops(bot, format_report(time.strftime('%H:%M'), KICK, [nick], [], 'loukkaava nimimerkki: %s' % reason))
 
@@ -1261,10 +1305,8 @@ def doorway(bot, trigger):
 
     spoken = has_spoken(nick)
     reason = spam_bot(nick, trigger.user, host, spoken)
-    if reason and host.lower() not in spam_kicked:
-        spam_kicked.add(host.lower())
-        bot.kick(nick, CHANNEL, SPAM_KICK)
-        tell_ops(bot, format_report(time.strftime('%H:%M'), KICK, [nick], [], reason))
+    if reason:
+        throw_out_spam(bot, nick, host, reason)
         return
 
     key = strike_key(nick, trigger.user, host)
@@ -1325,6 +1367,7 @@ def setup(bot):
 def lift_bans(bot):
     for item in [u for u in unbans if u[0] <= time.time()]:
         unbans.remove(item)
+        save_json(UNBANS_FILE, unbans)
         bot.write(('MODE', CHANNEL, '-b', item[1]))
     end_raid(bot)
 
@@ -1491,6 +1534,7 @@ if __name__ == '__main__':
     NOTES_FILE = os.path.join(tempfile.mkdtemp(), 'notes.log')
     ACTIONS_FILE = os.path.join(tempfile.mkdtemp(), 'actions.log')
     BANS_FILE = os.path.join(tempfile.mkdtemp(), 'bans.json')
+    UNBANS_FILE = os.path.join(tempfile.mkdtemp(), 'unbans.json')
     SUSPECTS_FILE = os.path.join(tempfile.mkdtemp(), 'suspects.json')
     bans.clear(), suspects.clear()
     host_ips = lambda host: []  # No DNS in the self-check
@@ -1619,7 +1663,7 @@ if __name__ == '__main__':
     spam_line = "Hi Guys! It's Madeleine X! Just thought I'd leave my number here"
     collect(fake, SimpleNamespace(is_privmsg=False, sender=CHANNEL, nick='fatviperTheo', plain=spam_line))
     collect(fake, SimpleNamespace(is_privmsg=False, sender=CHANNEL, nick='hiippari', plain=spam_line))  # a regular quoting it
-    assert fake.done == [('kick', 'fatviperTheo', SPAM_KICK)] and 'fatvipertheo' not in speakers['nicks'], fake.done
+    assert fake.done == [('kick', 'fatviperTheo', SPAM_KICK)] and 'fatvipertheo' not in speakers['nicks'], fake.done  # not on the channel: no ban
     speakers['nicks'], fake.done[:] = None, []
     # Madeleine bots from the logs are caught, regulars and look-alikes are not
     assert spam_bot('gladlimpetAnall', '~gladlimpe', '195.80.150.113', False)
@@ -1656,9 +1700,17 @@ if __name__ == '__main__':
     fake.done.clear()
     join = lambda nick, user, host: doorway(fake, SimpleNamespace(sender=CHANNEL, nick=nick, user=user, host=host))
     join('gladlimpetAnall', '~gladlimpe', '195.80.150.113')
-    assert fake.done == [('kick', 'gladlimpetAnall', SPAM_KICK)], fake.done
-    join('gladlimpetAnall', '~gladlimpe', '195.80.150.113')                # same host again: let in and voiced
-    assert fake.done[1:] == [('MODE', CHANNEL, '+v', 'gladlimpetAnall')], fake.done
+    assert fake.done == [('MODE', CHANNEL, '+b', '*!*@195.80.150.113'), ('kick', 'gladlimpetAnall', SPAM_KICK)], fake.done
+    assert unbans[-1][1] == '*!*@195.80.150.113' and unbans[-1][0] > time.time() + SPAM_BAN_SECONDS - 60
+    unbans.clear()
+    fake.done.clear()
+    # Bots already on the channel go too, once Portsari has op and the user list
+    FakeChan.users['Janet19'] = SimpleNamespace(user='~ixOgqFlQ', host='198.51.100.146')
+    sweep_spam(fake)
+    sweep_spam(fake)
+    assert fake.done == [('MODE', CHANNEL, '+b', '*!*@198.51.100.146'), ('kick', 'Janet19', SPAM_KICK)], fake.done
+    del FakeChan.users['Janet19']
+    unbans.clear()
     fake.done.clear()
     join('Millatestaa', '~Millatest', '89.190.24.118')
     join('oppi', 'oppi', 'x')                                               # ops are not voiced

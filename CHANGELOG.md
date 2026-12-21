@@ -1,3 +1,7 @@
+### 1.13.0: 2026-12-21
+
+* Add kickban for spam bots already on the channel
+
 ### 1.12.0: 2026-12-21
 
 * Add kick for name-and-age private message spam bots
