@@ -1,3 +1,10 @@
+### 1.15.1: 2026-12-23
+
+* Fix kicks for talking about words or others' views
+* Change instant kick to the most brutal slurs only
+* Remove mamu from slurs
+* Remove reactions to mild personal insults
+
 ### 1.15.0: 2026-12-22
 
 * Add mild, medium and severe levels with own records
