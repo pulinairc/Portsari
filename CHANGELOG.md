@@ -1,3 +1,8 @@
+### 1.16.0: 2026-12-30
+
+* Add kickban for bots that return with random nicks
+* Fix spam bots getting in after their ban ended
+
 ### 1.15.1: 2026-12-23
 
 * Fix kicks for talking about words or others' views

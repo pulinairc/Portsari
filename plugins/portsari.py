@@ -73,6 +73,7 @@ ACTIONS_FILE = os.path.expanduser('~/portsari/actions.log')  # Every report sent
 UNBANS_FILE = os.path.expanduser('~/portsari/unbans.json')  # Timed bans still to lift, kept over a restart
 BANS_FILE = os.path.expanduser('~/portsari/bans.json')  # Recent bans, watched for the same person coming back
 SUSPECTS_FILE = os.path.expanduser('~/portsari/suspects.json')  # Who may be a banned person back, followed
+RANDOM_NICKS_FILE = os.path.expanduser('~/portsari/random_nicks.json')  # Addresses that joined with random nicks in the last day
 KUMMITUS_MEMORY = os.path.expanduser('~/.sopel/memory.json')  # kummitus's standing instructions from its users
 KUMMITUS_CODE = os.path.expanduser('~/.sopel/modules/aibot.py')  # kummitus's system prompts, read-only for Claude
 # Who gets the private notes: a nick and the exact ident@host it must be using right now. The idents carry no
@@ -200,6 +201,12 @@ SPAM_NETS = (ipaddress.ip_network('95.70.0.0/16'),)
 # this matched 912 joins and no real person; an ident that is the nick itself (Lazyseal91) is a person.
 NAME_AGE_RE = re.compile(r'^([A-Z][a-z]+)\d\d$')
 RANDOM_IDENT_RE = re.compile(r'^(?=.*[a-z])(?=.*[A-Z])[A-Za-z]{8}$')
+# The random nick bot (k7wq2mzx4, ident hjqpwzvn): a new nick on each visit, never a word. One such nick can be a person,
+# so it takes a 2nd different one from the same address in a day. Since 2016 that matched 19 joins and no real person.
+RANDOM_NICK_RE = re.compile(r'^(?=.*\d)(?=.*[a-z])[a-z0-9]{9}$')
+RANDOM_NICK_IDENT_RE = re.compile(r'^~[a-z]{8}$')
+RANDOM_NICKS = 2
+RANDOM_KICK = 'Näytät botilta. Jos olet ihminen, laita yksityisviesti jollekin kanavan opille'
 # nick!user@host masks kicked and banned on join or on taking a nick, before they say a word. Lowercase.
 # The log flooder (lamaldoror, autre-amon, taisidoreducass) changes nick and Swisscom address, but every join from
 # 213.55.* without identd since 2008, under 15 nicks, was him.
@@ -540,6 +547,7 @@ def save_json(path, data):
 
 bans = load_json(BANS_FILE, [])  # {'nick', 'host', 'mask', 'until', 'lift', 'lines'}; lift None for permanent
 suspects = load_json(SUSPECTS_FILE, {})  # strike key -> {'of', 'why', 'at', 'offences'}
+random_nicks = load_json(RANDOM_NICKS_FILE, {})  # Lowercase host -> {random nick: when last seen}
 
 
 def save_bans():
@@ -697,11 +705,26 @@ def throw_out_spam(bot, nick, mask, kick, reason):
     tell_ops(bot, format_report(time.strftime('%H:%M'), KICK, [nick], [], reason))
 
 
+def throw_out_random(bot, nick, host, reason):
+    """Kicks a random nick bot and bans the address's unconfirmed idents, unless a regular shares the address."""
+    users = bot.channels[CHANNEL].users.items()
+    if any(has_spoken(str(n)) and (u.host or '').lower() == host.lower() for n, u in users):
+        bot.kick(nick, CHANNEL, RANDOM_KICK)
+        tell_ops(bot, format_report(time.strftime('%H:%M'), KICK, [nick], [], reason + '. Ei bannia, samassa osoitteessa on vakiokävijä'))
+        return
+    throw_out_spam(bot, nick, '*!~*@%s' % host, RANDOM_KICK, reason)
+
+
 def keep_out(bot, nick, user, host, spoken):
     """Kickbans a spam bot. True when it did."""
     reason = spam_bot(nick, user, host, spoken)
     if reason:
         throw_out_spam(bot, nick, '*!*@%s' % host, SPAM_KICK, reason)
+        return True
+
+    reason = random_bot(nick, user, host, spoken, time.time())
+    if reason:
+        throw_out_random(bot, nick, host, reason)
         return True
 
     reason = pm_bot(nick, user, host, spoken)
@@ -949,6 +972,25 @@ def pm_bot(nick, user, host, spoken):
     if name and RANDOM_IDENT_RE.match(ident) and not ident.lower().startswith(name.group(1).lower()[:4]):
         return 'yksityisviestiroskapostibotin tunnusmerkit (%s@%s), ei aiempia rivejä kanavalla' % (user, host)
     return ''
+
+
+def random_bot(nick, user, host, spoken, now):
+    """Why the joiner is the random nick bot, or '' when it is not. Remembers the address's random nicks for a day."""
+    if spoken is not False or not host or not RANDOM_NICK_RE.match(nick) or not RANDOM_NICK_IDENT_RE.match(user or ''):
+        return ''
+    if nick.startswith(user.lstrip('~')):
+        return ''
+
+    for old in list(random_nicks):
+        random_nicks[old] = {n: at for n, at in random_nicks[old].items() if now - at < SPAM_BAN_SECONDS}
+        if not random_nicks[old]:
+            del random_nicks[old]
+    seen = random_nicks.setdefault(host.lower(), {})
+    seen[nick] = now
+    save_json(RANDOM_NICKS_FILE, random_nicks)
+    if len(seen) < RANDOM_NICKS:
+        return ''
+    return '%d. satunnainen nimimerkki samasta osoitteesta vuorokauden sisällä, ei aiempia rivejä kanavalla' % len(seen)
 
 
 def number_rules(rendered):
@@ -1466,6 +1508,7 @@ def lift_bans(bot):
     for item in [u for u in unbans if u[0] <= time.time()]:
         unbans.remove(item)
         save_json(UNBANS_FILE, unbans)
+        spam_banned.discard(item[1].lower())
         bot.write(('MODE', CHANNEL, '-b', item[1]))
     end_raid(bot)
 
@@ -1636,7 +1679,8 @@ if __name__ == '__main__':
     BANS_FILE = os.path.join(tempfile.mkdtemp(), 'bans.json')
     UNBANS_FILE = os.path.join(tempfile.mkdtemp(), 'unbans.json')
     SUSPECTS_FILE = os.path.join(tempfile.mkdtemp(), 'suspects.json')
-    bans.clear(), suspects.clear()
+    RANDOM_NICKS_FILE = os.path.join(tempfile.mkdtemp(), 'random_nicks.json')
+    bans.clear(), suspects.clear(), random_nicks.clear()
     host_ips = lambda host: []  # No DNS in the self-check
 
     DAY_LOGS = tempfile.mkdtemp()
@@ -1845,6 +1889,39 @@ if __name__ == '__main__':
         logged = f.read()
     assert 'Janet19 198.51.100.146 kysytty' in logged and 'Janet19 198.51.100.146 vastasi: mIRC v7.81' in logged and 'kaveri' not in logged, logged
     del FakeChan.users['Janet19']
+    unbans.clear()
+    fake.done.clear()
+    # Random nicks: the 2nd different one from an address goes, and the ban leaves confirmed idents in
+    vps, day = 'vps.example.net', SPAM_BAN_SECONDS
+    assert not random_bot('k7wq2mzx4', '~hjqpwzvn', vps, False, 0)
+    assert not random_bot('k7wq2mzx4', '~hjqpwzvn', vps, False, 60)            # the same nick reconnecting
+    assert not random_bot('p3xv9tqa1', '~wmzkqtrb', 'other.example.net', False, 60)
+    assert not random_bot('p3xv9tqa1', '~wmzkqtrb', vps, False, day + 60)      # a day later
+    assert random_bot('z8rk1vbn5', '~qxjvtplm', vps, False, day + 120)
+    for nick, user, spoken in (('z8rk1vbn5', '~qxjvtplm', True), ('z8rk1vbn5', '~qxjvtplm', None),   # has spoken, list not loaded
+                               ('z8rk1vbn5', 'qxjvtplm', False),               # identd answers
+                               ('klikkaaj1', '~klikkaaj', False),              # ident is the nick: a person
+                               ('matti', '~matti', False), ('matti_', '~matti', False), ('matti2', '~matti', False),
+                               ('pulisija34', '~pulisija', False), ('mattimatt', '~qxjvtplm', False)):
+        assert not random_bot(nick, user, vps, spoken, day + 180), nick
+    random_nicks.clear()
+    vps_mask = ('MODE', CHANNEL, '+b', '*!~*@' + vps)
+    random_nicks[vps] = {'k7wq2mzx4': time.time() - 60}
+    FakeChan.users['z8rk1vbn5'] = SimpleNamespace(user='~qxjvtplm', host=vps)
+    FakeChan.users['MaunoKoivistotk'] = SimpleNamespace(user='~mauno', host=vps)
+    join('z8rk1vbn5', '~qxjvtplm', vps)
+    assert fake.done == [('kick', 'z8rk1vbn5', RANDOM_KICK)] and not unbans, fake.done  # a regular shares the address: no ban
+    del FakeChan.users['MaunoKoivistotk']
+    fake.done.clear()
+    join('z8rk1vbn5', '~qxjvtplm', vps)
+    assert fake.done == [vps_mask, ('kick', 'z8rk1vbn5', RANDOM_KICK)] and unbans[-1][1] == '*!~*@' + vps, fake.done
+    assert load_json(RANDOM_NICKS_FILE, {})[vps].keys() == {'k7wq2mzx4', 'z8rk1vbn5'}  # kept over a restart
+    fake.done.clear()
+    unbans[-1][0] = 0
+    lift_bans(fake)
+    join('z8rk1vbn5', '~qxjvtplm', vps)                                     # back after the ban ended: out again
+    assert fake.done == [('MODE', CHANNEL, '-b', '*!~*@' + vps), vps_mask, ('kick', 'z8rk1vbn5', RANDOM_KICK)], fake.done
+    del FakeChan.users['z8rk1vbn5']
     unbans.clear()
     fake.done.clear()
     join('Millatestaa', '~Millatest', '89.190.24.118')

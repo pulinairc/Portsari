@@ -31,6 +31,7 @@ Based on [Sopel IRC Bot](https://github.com/sopel-irc/) and Claude Code.
 
 * Gives a voice to people who join, to a new nick once the nick has been checked
 * Kickbans known spam bots, also those already on the channel, and kicks offensive nicks
+* Kickbans a bot that keeps coming back from one address with a new random nick, for a day
 * Moderates the channel for a while (+m) when newcomers get kicked one after another, so regulars keep talking
 
 ### Tells the ops
