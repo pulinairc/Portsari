@@ -1,3 +1,7 @@
+### 1.16.2: 2026-12-31
+
+* Fix public comments on low mood and a few beers
+
 ### 1.16.1: 2026-12-31
 
 * Fix warnings and kicks for dark and crude jokes
