@@ -1,3 +1,8 @@
+### 1.17.0: 2026-12-31
+
+* Add time and censored line to warnings and kicks
+* Fix slow reaction to slurs hidden in nicknames
+
 ### 1.16.2: 2026-12-31
 
 * Fix public comments on low mood and a few beers

@@ -57,6 +57,8 @@ CONTEXT_LINES = 150
 ALERT_GAP = 900
 REASON_MAX = 120  # Warnings and kick reasons on the channel stay one short line
 KICK_BYTES = 255  # QuakeNet's KICKLEN: a kick reason with its rule citation fits in this
+WARN_BYTES = 400  # A warning is an ordinary line, so it holds more than a kick reason
+NO_QUOTE_RULES = {8, 18, 19}  # A harmful link, private details or a sexual line is never repeated
 RULES_LINK = 'https://pulina.fi/saannot'
 RULE_REF_RE = re.compile(r'\s*\(?\b(?:sääntö|säännöt)\s*\d+(?:\s*(?:,|ja|&)\s*\d+)*\)?\.?', re.IGNORECASE)
 BARK_URL = os.getenv('PORTSARI_BARK_URL')  # https://bark.example/<device key>, optional
@@ -158,7 +160,7 @@ SLUR_CHECK_PATTERNS = [
     r'haittamaahanmuuttaj\w*', r'maahantunkeutuj\w*', r'turvapaikkashoppail\w*', r'kumivenepakolai\w*',
     r'huora\w*', r'\w+huora\w*', r'lutka\w*', r'narttu\w*', r'nartu\w*', r'femak\w*', r'feminats\w*', r'homo(?:t|ja|jen|ille|ilta)?',
     r'lesbo\w*', r'autisti\w*', r'debiil\w*', r'imbesill\w*', r'jälkeenjää\w*', r'inva(?:t|ja|lle)?', r'mieshuor\w*',
-    r'negro(?:es)?', r'coons?', r'chinks?', r'chinam[ae]n', r'fags?', r'dykes?', r'wogs?', r'14 ?/ ?88', r'1488',
+    r'negro(?:es)?', r'coons?', r'chinks?', r'chinam[ae]n', r'\w*fags?', r'dykes?', r'wogs?', r'14 ?/ ?88', r'1488',
 ]
 SLUR_KICK_RE = re.compile(r'\b(?:%s)\b' % '|'.join(SLUR_KICK_PATTERNS), re.IGNORECASE)
 SLUR_RE = re.compile(r'\b(?:%s)\b' % '|'.join(SLUR_KICK_PATTERNS + SLUR_CHECK_PATTERNS), re.IGNORECASE)
@@ -263,8 +265,21 @@ SCHEMA = {
                     'calm': {'type': 'boolean', 'description': 'With act false: say message on the channel as a gentle word, no strike'},
                     'message': {'type': 'string', 'description': 'Shown on the channel as the warning, kick reason or calming word. Finnish, under 100 characters, no rule numbers, no warning count, never quotes slurs. Empty when act and calm are false'},
                     'reason': {'type': 'string', 'description': 'For the ops. Finnish, under 100 characters'},
+                    'lines': {
+                        'type': 'array',
+                        'items': {
+                            'type': 'object',
+                            'properties': {
+                                'nick': {'type': 'string'},
+                                'text': {'type': 'string', 'description': 'The new line that shows the rule break best, copied exactly, without its time and nick'},
+                                'hide': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Every ugly word in text, as written there'},
+                            },
+                            'required': ['nick', 'text', 'hide'],
+                            'additionalProperties': False,
+                        },
+                    },
                 },
-                'required': ['severity', 'nicks', 'time', 'rules', 'act', 'calm', 'message', 'reason'],
+                'required': ['severity', 'nicks', 'time', 'rules', 'act', 'calm', 'message', 'reason', 'lines'],
                 'additionalProperties': False,
             },
         },
@@ -297,7 +312,8 @@ HEAT_SCHEMA = {
 
 HEAT_SYSTEM = """You watch the Finnish IRC channel #pulina for a moderator who checks it only every ten minutes.
 Answer heating true when the new lines need a look now: harsh insults or
-name-calling aimed at someone, someone ganged up on or picked on, harassment, threats, hate, slurs, a crisis,
+name-calling aimed at someone, someone ganged up on or picked on, harassment, threats, hate, slurs (also inside a
+twisted nickname or a compound word, about someone who is not there), a crisis,
 drunk or confused rambling that goes on, someone talking about their own drinking non-stop, or about using drugs.
 Dark, crude, sexual or violent jokes, rough banter between friends, swearing, sarcasm, mild personal jabs
 ("et ymmärrä mistä puhut", "olet pihalla") and a heated disagreement are normal there: heating false. When unsure, heating true; the moderator decides.
@@ -387,6 +403,8 @@ for example "Rasismi ei käy", "Rauhoitu ja pidä jutut selkeinä" or "Sotaan ta
 Do not write rule numbers in message: Portsari adds the rules you list in rules with their names and a link.
 For rule 3 Portsari writes the kick reason itself.
 Never quote slurs. reason is for the operators only: Finnish, under 100 characters.
+lines has one line for each nick in nicks when act is true, otherwise it is empty. Portsari shows the line on the channel
+with the words in hide starred out, so put in hide each slur, insult, obscene word and nickname twisted into one.
 Write proper Finnish with ä and ö.
 
 notes are your private observations for the channel owner, rolle. They never lead to an action or an alert.
@@ -1041,19 +1059,50 @@ def rule_names(rules_text):
     return names
 
 
-def cite(message, rules):
-    """The model's words with the rules named, e.g. "... Sääntö 8 (Älä jaa ikävää sisältöä)", and the link when it fits."""
+def censor(text, hide):
+    """Ugly words down to their first letter: the ones the model named and any on the slur lists."""
+    def stars(match):
+        return match.group(0)[0] + '*' * (len(match.group(0)) - 1)
+
+    for word in re.findall(r'\w{3,}', ' '.join(hide)):
+        text = re.sub(r'\w*%s\w*' % re.escape(word), stars, text, flags=re.IGNORECASE)
+    return SLUR_RE.sub(stars, text)
+
+
+def said_at(nick, incident, new):
+    """What to show of the nick's line, the longest first: its time with the censored line, then only the time."""
+    clock, quoted = incident['time'], None
+    for shown in incident.get('lines', ()):
+        text = ' '.join(shown['text'].split())
+        for line in new:
+            m = LINE_NICK_RE.match(line)
+            # Only a line that is really in the log
+            if m and shown['nick'] == nick and nick in m.groups() and text and ' '.join(line[m.end():].split()) == text:
+                clock, quoted = line[:5], censor(text, shown['hide'])
+    if not re.fullmatch(r'\d\d:\d\d', clock):
+        return ['']
+    clock = 'klo %d.%s' % (int(clock[:2]), clock[3:])
+    if not quoted or incident['severity'] == HIGH or NO_QUOTE_RULES & set(incident['rules']) or re.search(r'://|www\.', quoted):
+        return [clock]
+    return ['%s: ”%s”' % (clock, clean(quoted, WARN_BYTES)), clock]
+
+
+def cite(message, rules, places=('',), limit=KICK_BYTES):
+    """The model's words with the line and the rules named, e.g. "... (klo 19.22). Sääntö 8 (Älä jaa ikävää sisältöä)",
+    and the link when it fits."""
     text = clean(RULE_REF_RE.sub('', message)).rstrip(' .,;:')
     if not rules:
         return text
-    text += '.' if text and text[-1] not in '!?…' else ''
     names = rule_names(fetch_rules())
     parts = ['sääntö %d (%s)' % (r, names[r]) if r in names else 'sääntö %d' % r for r in rules]
     named = ' ja '.join([', '.join(parts[:-1]), parts[-1]] if len(parts) > 1 else parts)
-    for tail in ('%s. %s' % (named[0].upper() + named[1:], RULES_LINK), named[0].upper() + named[1:],
-                 'Sääntö %s' % ', '.join(str(r) for r in rules)):
-        full = ('%s %s' % (text, tail)).strip()
-        if len(full.encode()) <= KICK_BYTES:
+    named = named[0].upper() + named[1:]
+    tails = [(place, tail) for place in places for tail in ('%s. %s' % (named, RULES_LINK), named)]
+    for place, tail in tails + [(places[-1], 'Sääntö %s' % ', '.join(str(r) for r in rules))]:
+        head = '%s (%s)' % (text, place) if place else text
+        head += '.' if head and head[-1] not in '!?…' else ''
+        full = ('%s %s' % (head, tail)).strip()
+        if len(full.encode()) <= limit:
             return full
     return text
 
@@ -1219,8 +1268,9 @@ def tell_owner(bot, note):
             bot.say(text, nick, max_messages=MESSAGE_PARTS)
 
 
-def act(bot, nick, message, tier=MID, floor=None):
-    """Takes the next step of the tier's ladder on one nick, at least floor. Returns (step, why not)."""
+def act(bot, nick, message, tier=MID, floor=None, warn_text=None):
+    """Takes the next step of the tier's ladder on one nick, at least floor. A warning may be longer than message.
+    Returns (step, why not)."""
     chan = bot.channels.get(CHANNEL)
     user = chan.users.get(bot.make_identifier(nick)) if chan else None
     if not user:
@@ -1245,7 +1295,7 @@ def act(bot, nick, message, tier=MID, floor=None):
         return NONE, 'Portsarilla ei ole oppeja, %s jäi tekemättä' % ACTION_NAMES[step]
 
     if step == WARN:
-        bot.say('%s: %s' % (nick, warning(ladder, level, clean(message, KICK_BYTES))), CHANNEL)
+        bot.say('%s: %s' % (nick, warning(ladder, level, clean(warn_text or message, WARN_BYTES))), CHANNEL)
     else:
         if step in (KNOCKOUT, BAN) and user.host:
             mask = ban_mask(nick, getattr(user, 'user', None), user.host)
@@ -1266,7 +1316,7 @@ def act(bot, nick, message, tier=MID, floor=None):
     return step, None
 
 
-def handle(bot, incident, spoke, acted, slurred=(), english=(), kicked=()):
+def handle(bot, incident, spoke, acted, slurred=(), english=(), kicked=(), new=()):
     """Acts on one judged incident and tells the ops what happened. One step per nick per run."""
     nicks = [n for n in incident['nicks'] if not is_op(bot, n) and not is_bot(bot, n)]
     if not nicks:
@@ -1276,8 +1326,7 @@ def handle(bot, incident, spoke, acted, slurred=(), english=(), kicked=()):
     if tier == HIGH:
         critical_alert(incident['time'], nicks, incident['reason'])
 
-    said = cite(incident['message'], incident['rules']) if incident['message'].strip() else ''
-    if not incident['act'] or not said:
+    if not incident['act'] or not incident['message'].strip():
         step = CALM if incident.get('calm') and calm_down(bot, nicks, clean(incident['message'])) else NONE
         tell_ops(bot, format_report(incident['time'], step, nicks, incident['rules'], incident['reason'], tier))
         return
@@ -1285,7 +1334,10 @@ def handle(bot, incident, spoke, acted, slurred=(), english=(), kicked=()):
     for nick in nicks:
         if nick in acted:
             continue
-        message, nick_tier, floor, failed = said, tier, None, None
+        places = said_at(nick, incident, new)
+        message = cite(incident['message'], incident['rules'], places)
+        warn_text = cite(incident['message'], incident['rules'], places, WARN_BYTES)
+        nick_tier, floor, failed = tier, None, None
         if FINNISH_RULE in incident['rules']:
             chan = bot.channels.get(CHANNEL)
             user = chan.users.get(bot.make_identifier(nick)) if chan else None
@@ -1295,7 +1347,7 @@ def handle(bot, incident, spoke, acted, slurred=(), english=(), kicked=()):
             failed = 'ei puhunut tässä jaksossa'
         if nick in kicked:
             failed = 'sana käsiteltiin jo heti'
-        step, failed = (NONE, failed) if failed else act(bot, nick, message, nick_tier, floor)
+        step, failed = (NONE, failed) if failed else act(bot, nick, message, nick_tier, floor, warn_text)
         acted.add(nick)
         reason = incident['reason'] if not failed else '%s. Ei tehty: %s' % (incident['reason'], failed)
         tell_ops(bot, format_report(incident['time'], step, [nick], incident['rules'], reason, nick_tier))
@@ -1604,7 +1656,7 @@ def run_check(bot):
     acted, slurred = set(), slurred_in(new)
     for incident in incidents:
         judged = {n for n in slurred_in(new, SLUR_KICK_RE) if n.lower() in slur_judged}
-        handle(bot, incident, spoke, acted, slurred, english_in(new), judged)
+        handle(bot, incident, spoke, acted, slurred, english_in(new), judged, new)
     for note in notes[:3]:
         tell_owner(bot, note)
 
@@ -1660,7 +1712,7 @@ if __name__ == '__main__':
         assert SLUR_KICK_RE.search(hit), hit
     for check in ('hintti', 'homppeli', 'matujen', 'ryssä on arvaamaton', 'ryssät', 'spastikko', 'retarded', 'viherhintti',
                   'ryssänhuora', 'mokkamunat', 'retardi', 'jutsku', 'mamupatja', 'suvakkihuora', 'toppahuuli', 'keharit',
-                  'keharista', 'kalansilmäkamera', 'oot vammane', 'vajakit', 'sekasikiöksi', 'lakupekka logolla oleva pipo', 'manne', 'hurrit', 'homo', 'autisti', 'inkkari', 'Vanja', 'suvakki', 'tattari', 'Iivana tuli', 'voi huora', 'a chink in the armour', 'fags', '14/88'):
+                  'keharista', 'kalansilmäkamera', 'oot vammane', 'vajakit', 'sekasikiöksi', 'lakupekka logolla oleva pipo', 'manne', 'hurrit', 'homo', 'autisti', 'inkkari', 'Vanja', 'suvakki', 'tattari', 'Iivana tuli', 'voi huora', 'a chink in the armour', 'fags', 'maijafag', '14/88'):
         assert SLUR_RE.search(check) and not SLUR_KICK_RE.search(check), check
     for miss in ('Nykyään jos ei huuda mamuista koko ajan niin on muka pahan puolella', 'mamu', 'mamujen',
                  'n-sanat ei kuulu tänne', 'Mattu tuli', 'maturiteetti', 'matkustan', 'mamuska', 'spice', 'raccoon',
@@ -1669,7 +1721,7 @@ if __name__ == '__main__':
                  'rysty', 'spastinen', 'mannerheim', 'Mannisen', 'laku',
                  'vajaa', 'homeopatia', 'homogeeninen', 'japani', 'inventaario', 'Manner-Suomi',
                  'mustikkasoppa', 'kenkkuilu', 'Nekrasov', 'transport', 'kehä', 'pajatso', 'höyryssä',
-                 'kärryssä', 'kanacurryssa', 'nightlyt keharis', 'keharissa', 'kylkimyyryssä', 'nextstoryssa'):
+                 'kärryssä', 'kanacurryssa', 'nightlyt keharis', 'keharissa', 'kylkimyyryssä', 'nextstoryssa', 'fagotti'):
         assert not SLUR_RE.search(miss), miss
     for check in ('nekkerit hyökkäs', 'Nekker', 'nekkereitä'):
         assert SLUR_RE.search(check) and not SLUR_KICK_RE.search(check), check
@@ -1966,15 +2018,15 @@ if __name__ == '__main__':
     slur = {'severity': HIGH, 'nicks': ['rasisti'], 'time': '22:00', 'rules': [15], 'act': True,
             'message': 'Rasismi ei käy (sääntö 15)', 'reason': 'n-sana'}
     handle(fake, slur, {'rasisti'}, set(), {'rasisti'})
-    assert fake.done == [('kick', 'rasisti', 'Rasismi ei käy. Sääntö 15 (Ei rasismia). ' + RULES_LINK)] and fake.said == [], (fake.done, fake.said)
+    assert fake.done == [('kick', 'rasisti', 'Rasismi ei käy (klo 22.00). Sääntö 15 (Ei rasismia). ' + RULES_LINK)] and fake.said == [], (fake.done, fake.said)
     join('rasisti', '~rasisti', 'rasisti.example')
     join('rasisti', '~rasisti', 'rasisti.example')
-    assert fake.said == [(CHANNEL, 'rasisti: Rasismi ei käy. Sääntö 15 (Ei rasismia). ' + RULES_LINK + ' Seuraavaksi knockout.')], fake.said
+    assert fake.said == [(CHANNEL, 'rasisti: Rasismi ei käy (klo 22.00). Sääntö 15 (Ei rasismia). ' + RULES_LINK + ' Seuraavaksi knockout.')], fake.said
     handle(fake, slur, {'rasisti'}, set(), {'rasisti'})
     assert strikes['rasisti@rasisti.example'][HIGH]['level'] == LADDERS[HIGH].index(KNOCKOUT) and strikes['rasisti@rasisti.example'][HIGH]['rejoin'].endswith('banni.')
     FakeChan.users['kaveri2'] = SimpleNamespace(host='kaveri2.example')
     handle(fake, dict(slur, nicks=['kaveri2'], severity=MID), {'kaveri2'}, set(), {'kaveri2'})
-    assert fake.said[-1] == (CHANNEL, 'kaveri2: Varoitus, seuraavaksi potku: Rasismi ei käy. Sääntö 15 (Ei rasismia). ' + RULES_LINK), fake.said  # not high: a warning
+    assert fake.said[-1] == (CHANNEL, 'kaveri2: Varoitus, seuraavaksi potku: Rasismi ei käy (klo 22.00). Sääntö 15 (Ei rasismia). ' + RULES_LINK), fake.said  # not high: a warning
     # English starts at the kick too
     assert looks_english('jalwelagi: how are you ?') and looks_english("I'm okayish. Going to work soon")
     assert not looks_english('aa ainiin täällä pitää puhua vaan suomea. okie dokie.') and not looks_english('Hi Everyone')
@@ -2007,7 +2059,7 @@ if __name__ == '__main__':
     quarrel = {'severity': MILD, 'nicks': ['bro', 'lumi'], 'time': '01:02', 'rules': [13], 'act': True, 'calm': False,
                'message': 'Henkilökohtaisuudet pois (sääntö 13)', 'reason': 'molemminpuolista vähättelyä'}
     handle(fake, quarrel, {'bro', 'lumi'}, set())
-    quarrel_said = 'Henkilökohtaisuudet pois. Sääntö 13 (Älä loukkaa muita). ' + RULES_LINK
+    quarrel_said = 'Henkilökohtaisuudet pois (klo 1.02). Sääntö 13 (Älä loukkaa muita). ' + RULES_LINK
     assert fake.said == [(CHANNEL, 'bro: Varoitus 1/3: ' + quarrel_said), (CHANNEL, 'lumi: Varoitus 2/3: ' + quarrel_said)], fake.said
     assert fake.done == [], fake.done
     with open(ACTIONS_FILE, encoding='utf-8') as f:
@@ -2017,6 +2069,26 @@ if __name__ == '__main__':
     fake.said.clear()
     handle(fake, dict(quarrel, severity=MID), {'bro', 'lumi'}, set())
     assert fake.said == [(CHANNEL, 'bro: Varoitus, seuraavaksi potku: ' + quarrel_said)] and fake.done == [('kick', 'lumi', quarrel_said)], (fake.said, fake.done)
+    # The line itself is shown with its ugly words starred, and only when it is in the log
+    twisted = dict(quarrel, severity=MID, nicks=['pilkka'], time='19:20', message='Nimimerkkejä ei väännetä haukkumasanoiksi',
+                   lines=[{'nick': 'pilkka', 'text': 'mitä se Maijafag selitti', 'hide': ['Maijafag']}])
+    log = ['19:22 <+muu> mitä se Maijafag selitti', '19:23 <+pilkka> mitä se  Maijafag selitti']
+    place = 'klo 19.23: ”mitä se M******* selitti”'
+    assert said_at('pilkka', twisted, log) == [place, 'klo 19.23']
+    assert said_at('pilkka', twisted, log[:1]) == ['klo 19.20']  # someone else's line
+    assert said_at('pilkka', dict(twisted, severity=HIGH), log) == said_at('pilkka', dict(twisted, rules=[18]), log) == ['klo 19.23']
+    assert censor('Se RYSSÄviri ja ryssä, homma ok', []) == 'Se R******** ja r****, homma ok'
+    FakeChan.users['pilkka'] = SimpleNamespace(host='pilkka.example')
+    fake.said.clear()
+    fake.done.clear()
+    handle(fake, twisted, {'pilkka'}, set(), new=log)
+    handle(fake, twisted, {'pilkka'}, set(), new=log)
+    shown = 'Nimimerkkejä ei väännetä haukkumasanoiksi (%s). Sääntö 13 (Älä loukkaa muita). %s' % (place, RULES_LINK)
+    assert fake.said == [(CHANNEL, 'pilkka: Varoitus, seuraavaksi potku: ' + shown)] and fake.done == [('kick', 'pilkka', shown)], (fake.said, fake.done)
+    long_line = ['klo 19.23: ”%s”' % ('sana ' * 45).strip(), 'klo 19.23']
+    assert 'sana' not in cite('Ei käy', [13], long_line) and '(klo 19.23)' in cite('Ei käy', [13], long_line)
+    assert 'sana' in cite('Ei käy', [13], long_line, WARN_BYTES)
+    assert len(cite('ä' * 119, [11, 12, 15], long_line).encode()) <= KICK_BYTES
     # Calming: a word to both, no strike, and only once in CALM_SECONDS
     FakeChan.users['eka'] = SimpleNamespace(host='eka.example')
     FakeChan.users['toka'] = SimpleNamespace(host='toka.example')
