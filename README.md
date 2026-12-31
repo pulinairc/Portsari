@@ -24,6 +24,7 @@ Based on [Sopel IRC Bot](https://github.com/sopel-irc/) and Claude Code.
 
 * Three levels: mild gets 3 counted warnings and then a kick, medium a warning, kick, short ban and ban, severe a kick at once. Records last a day, 7 days and 90 days
 * Kicks the most brutal slurs right away, never for talking about a word or what others say
+* Reads the mood first: dark jokes and rough talk are fine when nobody minds
 * Keeps the channel Finnish only
 * Never touches ops or the channel's bots
 

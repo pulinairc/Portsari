@@ -1,3 +1,9 @@
+### 1.16.1: 2026-12-31
+
+* Fix warnings and kicks for dark and crude jokes
+* Fix warnings for complaining about Portsari
+* Change judging to follow the mood of the channel
+
 ### 1.16.0: 2026-12-30
 
 * Add kickban for bots that return with random nicks
